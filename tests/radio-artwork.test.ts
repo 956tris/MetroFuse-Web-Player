@@ -59,6 +59,7 @@ describe('animated Apple Music artwork', () => {
       '{"motionDetailSquare":{"previewFrame":{"width":800},"video":"' + base.href + '"}}',
     )).toBe(base.href);
     expect(readAppleCover('{"motionDetailSquare":{"video":"https://example.com/foreign.m3u8"}}')).toBeNull();
+    expect(readAppleCover('{"motionDetailTall":{"video":"' + base.href + '"}}')).toBe(base.href);
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -121,6 +122,42 @@ describe('animated Apple Music artwork', () => {
     expect(covers).toEqual([{ motionUrl: base.href }, { motionUrl: base.href }]);
     expect(await resolveAppleCover({ ...track, title: 'Time Flies', artist: 'Drake' }, signal)).toEqual(covers[0]);
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses a working motion cover from another edition and caches it across explicitness flags', async () => {
+    const track: Track = {
+      id: 'fixture-don', title: 'Body', artist: 'Don Toliver', album: 'OCTANE',
+      durationMs: 155_753, source: 'plugin', addedAt: 0, extras: { explicit: 'false' },
+    };
+    const release = { artistId: 1237012992, artistName: 'Don Toliver', collectionName: 'OCTANE' };
+    const staticAlbum = 'https://music.apple.com/us/album/1873328276';
+    const animatedAlbum = 'https://music.apple.com/us/album/1871258329';
+    vi.stubGlobal('navigator', { language: 'en-US' });
+    const albums: string[] = [];
+    const request = vi.fn(async (path: string, init: RequestInit) => {
+      if (path === '/api/proxy') {
+        const { url } = JSON.parse(String(init.body));
+        albums.push(url);
+        const body = url === animatedAlbum ? '{"motionDetailSquare":{"video":"' + base.href + '"}}' : '<html />';
+        return Response.json({ status: 200, body });
+      }
+      const url = new URL(path);
+      if (url.pathname === '/lookup') {
+        expect(url.searchParams.get('id')).toBe(String(release.artistId));
+        return Response.json({ results: [
+          { ...release, collectionViewUrl: staticAlbum, collectionExplicitness: 'cleaned' },
+          { ...release, collectionName: 'Another Album', collectionViewUrl: 'https://music.apple.com/us/album/777' },
+          { ...release, collectionViewUrl: animatedAlbum, collectionExplicitness: 'explicit' },
+        ] });
+      }
+      return Response.json({ results: [{ ...release, collectionViewUrl: staticAlbum, collectionExplicitness: 'cleaned' }] });
+    });
+    vi.stubGlobal('fetch', request);
+    const { signal } = new AbortController();
+    expect(await resolveAppleCover(track, signal)).toEqual({ motionUrl: base.href });
+    expect(await resolveAppleCover({ ...track, extras: { explicit: 'true' } }, signal)).toEqual({ motionUrl: base.href });
+    expect(albums).toEqual([staticAlbum, animatedAlbum]);
+    expect(request).toHaveBeenCalledTimes(4);
   });
 
   it('matches the featured artist in Apple’s track title when album metadata is absent', async () => {

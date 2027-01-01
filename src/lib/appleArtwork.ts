@@ -7,7 +7,6 @@ interface AppleCatalogEntry {
   artistName?: string;
   collectionName?: string;
   collectionViewUrl?: string;
-  collectionExplicitness?: string;
   artworkUrl100?: string;
 }
 
@@ -93,16 +92,19 @@ export function appleArtworkUrl(value: string, base?: string): URL {
 }
 
 export function readAppleCover(html: string): string | null {
-  // The album page exposes square and tall artwork. Use the square album rendition.
-  const value = /"motionDetailSquare"\s*:\s*\{.{0,5000}?"video"\s*:\s*("(?:\\.|[^"\\])*")/s.exec(html)?.[1]
-    ?? /<amp-ambient-video\b[^>]*class="[^"]*\beditorial-video--cover\b[^"]*"[^>]*\bsrc="([^"]+)"/i.exec(html)?.[1];
-  if (!value) return null;
-  try {
-    const url = appleArtworkUrl(value.startsWith('"') ? JSON.parse(value) : value.replace(/&amp;/g, '&'));
-    return url.pathname.endsWith('.m3u8') ? url.href : null;
-  } catch {
-    return null;
+  const square = /"motionDetailSquare"\s*:\s*\{.{0,5000}?"video"\s*:\s*("(?:\\.|[^"\\])*")/s.exec(html)?.[1];
+  const cover = /<amp-ambient-video\b[^>]*class="[^"]*\beditorial-video--cover\b[^"]*"[^>]*\bsrc="([^"]+)"/i.exec(html)?.[1];
+  const tall = /"motionDetailTall"\s*:\s*\{.{0,5000}?"video"\s*:\s*("(?:\\.|[^"\\])*")/s.exec(html)?.[1];
+  for (const value of [square, cover, tall]) {
+    if (!value) continue;
+    try {
+      const url = appleArtworkUrl(value.startsWith('"') ? JSON.parse(value) : value.replace(/&amp;/g, '&'));
+      if (url.pathname.endsWith('.m3u8')) return url.href;
+    } catch {
+      continue;
+    }
   }
+  return null;
 }
 
 async function readAlbumMotion(url: string): Promise<string | null> {
@@ -114,6 +116,7 @@ async function readAlbumMotion(url: string): Promise<string | null> {
   });
   if (!response.ok) throw new Error('Apple Music artwork lookup failed');
   const result = await response.json();
+  if (result.status === 404) return null;
   if (result.status !== 200 || typeof result.body !== 'string') throw new Error('Apple Music artwork lookup failed');
   return readAppleCover(result.body);
 }
@@ -125,33 +128,38 @@ export async function resolveAppleCover(track: Track, signal: AbortSignal): Prom
   const credits = artists.map(normalize);
   const leadArtist = artists[0];
   const title = track.title.replace(/\s*(?:\(|\[)(?:official (?:music )?video|official audio|lyrics?)(?:\)|\])$/i, '').trim();
-  const explicit = track.extras?.explicit;
   if (!leadArtist || !credits.length || !normalize(title)) return null;
   const locale = new Intl.Locale(navigator.language).maximize();
   const country = locale.region?.toLowerCase();
   const target = splitTitleCredits(title);
   const trackCredits = [...new Set([...credits, ...target.credits])];
-  const key = JSON.stringify([country, normalize(album), normalize(target.title), trackCredits, explicit]);
-  const albumKey = album ? JSON.stringify([country, normalize(album), credits[0], explicit]) : key;
+  const key = JSON.stringify([country, normalize(album), normalize(target.title), trackCredits]);
+  const albumKey = album ? JSON.stringify([country, normalize(album), credits[0]]) : key;
   const saved = cache.get(albumKey) ?? cache.get(key);
   if (saved && Date.now() < saved.expires) return saved.artwork;
 
-  const candidates = new Map<string, { imageUrl?: string; score: number }>();
+  const candidates = new Map<string, {
+    imageUrl?: string;
+    score: number;
+    artistId?: number;
+    albumName?: string;
+  }>();
   const targetAlbum = normalize(album);
-  function collect(entries: AppleCatalogEntry[]) {
+  function collect(entries: AppleCatalogEntry[], editionOf?: string) {
     for (const song of entries) {
       const trackName = splitTitleCredits(song.trackName);
       const artistName = song.artistName ?? '';
       const songCredits = [...new Set([...splitArtistCredits(artistName).map(normalize), ...trackName.credits])];
       const sameLead = songCredits[0] === credits[0];
       const matchingAlbum = Boolean(targetAlbum) && normalize(song.collectionName) === targetAlbum && sameLead;
+      if (editionOf && (normalize(song.collectionName) !== editionOf || !sameLead)) continue;
       const durationMatches = !track.durationMs || !song.trackTimeMillis ||
         Math.abs(track.durationMs - song.trackTimeMillis) < 8000;
       // Some providers list featured artists only in the title or omit them on the lead artist's track.
       const matchingCredits = sameCredits(trackCredits, songCredits) ||
         (sameLead && (trackCredits.length === 1 || songCredits.length === 1));
       const matchingTrack = normalize(trackName.title) === normalize(target.title) && durationMatches && matchingCredits;
-      if (!matchingAlbum && !matchingTrack) continue;
+      if (!editionOf && !matchingAlbum && !matchingTrack) continue;
       if (!song.collectionViewUrl) continue;
       const url = new URL(song.collectionViewUrl);
       const match = /^\/([a-z]{2})\/album\/(?:[^/]+\/)?(\d+)$/i.exec(url.pathname);
@@ -160,10 +168,10 @@ export async function resolveAppleCover(track: Track, signal: AbortSignal): Prom
         ? song.artworkUrl100.replace(/\/\d+x\d+bb\./i, '/600x600bb.')
         : undefined;
       const candidate = url.origin + '/' + match[1] + '/album/' + match[2];
-      const preferredEdition = explicit != null && song.collectionExplicitness &&
-        (song.collectionExplicitness === 'explicit') === (explicit === 'true');
-      const score = Number(matchingAlbum) * 4 + Number(matchingTrack) * 2 + Number(Boolean(preferredEdition));
-      if ((candidates.get(candidate)?.score ?? 0) < score) candidates.set(candidate, { imageUrl, score });
+      const score = Number(matchingAlbum) * 2 + Number(matchingTrack);
+      if ((candidates.get(candidate)?.score ?? -1) < score) {
+        candidates.set(candidate, { imageUrl, score, artistId: song.artistId, albumName: song.collectionName });
+      }
     }
   }
 
@@ -181,20 +189,38 @@ export async function resolveAppleCover(track: Track, signal: AbortSignal): Prom
       id: String(artist.artistId), entity: targetAlbum ? 'album' : 'song', limit: targetAlbum ? '32' : '200',
     }, country, signal));
   }
-  let artwork: AppleAlbumArtwork | null = null;
-  let matchedAlbum = false;
-  const ranked = [...candidates].sort(([, a], [, b]) => b.score - a.score).slice(0, 3);
-  for (const [candidate, { imageUrl, score }] of ranked) {
-    signal.throwIfAborted();
-    const motionUrl = await cachedRequest(albumRequests, candidate, 30 * 60_000, () => readAlbumMotion(candidate));
-    signal.throwIfAborted();
-    if (!artwork || motionUrl) artwork = { motionUrl, imageUrl };
-    if (motionUrl) {
-      matchedAlbum = score >= 4;
-      break;
+  const resolved: { artwork: AppleAlbumArtwork | null; matchedAlbum: boolean } = { artwork: null, matchedAlbum: false };
+  let ranked = [...candidates].sort(([, a], [, b]) => b.score - a.score);
+  const checked = new Set<string>();
+
+  async function findMotion() {
+    for (const [candidate, { imageUrl, score }] of ranked) {
+      if (checked.has(candidate)) continue;
+      if (checked.size >= 3) return;
+      signal.throwIfAborted();
+      checked.add(candidate);
+      const motionUrl = await cachedRequest(albumRequests, candidate, 30 * 60_000, () => readAlbumMotion(candidate));
+      signal.throwIfAborted();
+      if (!resolved.artwork || motionUrl) resolved.artwork = { motionUrl, imageUrl };
+      if (motionUrl) {
+        resolved.matchedAlbum = score >= 2;
+        return;
+      }
     }
   }
+
+  await findMotion();
+  const primary = ranked[0]?.[1];
+  if (resolved.artwork && !resolved.artwork.motionUrl && checked.size < 3 && primary?.artistId && primary.albumName) {
+    // Search may surface only the clean edition. Discover other editions from the matched artist's albums.
+    const entries = await readCatalog('lookup', { id: String(primary.artistId), entity: 'album', limit: '32' }, country, signal);
+    collect(entries, normalize(primary.albumName));
+    ranked = [...candidates].sort(([, a], [, b]) => b.score - a.score);
+    await findMotion();
+  }
   if (cache.size >= 100) cache.delete(cache.keys().next().value!);
-  cache.set(matchedAlbum ? albumKey : key, { artwork, expires: Date.now() + (artwork?.motionUrl ? 3_600_000 : 120_000) });
+  const { artwork, matchedAlbum } = resolved;
+  cache.set(matchedAlbum || (artwork && (primary?.score ?? 0) >= 2) ? albumKey : key,
+    { artwork, expires: Date.now() + (artwork?.motionUrl ? 3_600_000 : 120_000) });
   return artwork;
 }
