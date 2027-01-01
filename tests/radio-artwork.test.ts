@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MetroFusePluginRuntime } from '../src/lib/pluginRuntime';
-import { readAppleCover } from '../src/lib/appleArtwork';
+import { readAppleCover, resolveAppleCover } from '../src/lib/appleArtwork';
 import { getTmpfilesDownload, pickArtworkRendition, readArtworkParts } from '../src/lib/discordArtwork';
 import type { Track } from '../src/types/models';
 
@@ -59,6 +59,41 @@ describe('animated Apple Music artwork', () => {
       '{"motionDetailSquare":{"previewFrame":{"width":800},"video":"' + base.href + '"}}',
     )).toBe(base.href);
     expect(readAppleCover('{"motionDetailSquare":{"video":"https://example.com/foreign.m3u8"}}')).toBeNull();
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('finds the correct album through the lead artist when search misses a collaboration', async () => {
+    const track: Track = {
+      id: 'fixture', title: '9 bitches', artist: 'Ken Carson, ApolloRed1',
+      album: '', durationMs: 178_000, source: 'plugin', addedAt: 0,
+    };
+    const correct = {
+      artistName: 'Ken Carson & ApolloRed1', trackName: '9 bitches',
+      collectionName: 'xperiment - cartunez', trackTimeMillis: 178286,
+      collectionViewUrl: 'https://music.apple.com/us/album/9-bitches/6805723370?i=6805723738',
+    };
+    vi.stubGlobal('navigator', { language: 'en-US' });
+    const requests: URL[] = [];
+    vi.stubGlobal('fetch', async (_path: string, init: RequestInit) => {
+      const url = new URL(JSON.parse(String(init.body)).url);
+      requests.push(url);
+      let results: object[] = [];
+      if (url.searchParams.get('entity') === 'musicArtist') results = [{ artistName: 'Ken Carson', artistId: 1434801023 }];
+      if (url.pathname === '/lookup') results = [
+        { ...correct, artistName: 'Ken Carson & Another Artist', collectionViewUrl: 'https://music.apple.com/us/album/999' },
+        { ...correct, trackTimeMillis: 76_000, collectionViewUrl: 'https://music.apple.com/us/album/998' },
+        correct,
+      ];
+      const body = url.pathname === '/us/album/6805723370'
+        ? '{"motionDetailSquare":{"video":"' + base.href + '"}}'
+        : JSON.stringify({ results });
+      return Response.json({ status: 200, body });
+    });
+
+    expect(await resolveAppleCover(track, new AbortController().signal)).toMatchObject({ motionUrl: base.href });
+    expect(requests.map((url) => url.pathname)).toEqual(['/search', '/search', '/lookup', '/us/album/6805723370']);
+    expect(requests[0].searchParams.get('term')).toBe('9 bitches Ken Carson');
   });
 
   it('uses the signed GIF preview published by tmpfiles', () => {
