@@ -47,7 +47,6 @@ function stepSpring(state: SpringState, target: number, dt: number): boolean {
 
 interface KawarpInstance {
   loadImageElement(img: ImageBitmap | HTMLImageElement): void;
-  renderFrame(t: number): void;
   resize(): void;
   start(): void;
   stop(): void;
@@ -358,6 +357,23 @@ export function NowPlayingOverlay() {
     motionRef.current.lastFrame = 0;
     motionRef.current.lastActivity = performance.now();
 
+    // Kawarp owns the artwork's animation clock. Drawing it from the video/spring
+    // loop as well would alternate between Kawarp's elapsed time and the page clock.
+    const syncCoverAnimation = () => {
+      if (coverSuspendedRef.current || document.hidden) {
+        kawarpRef.current?.stop();
+      } else {
+        kawarpRef.current?.start();
+      }
+    };
+    const showCoverFallback = () => {
+      clearAllCanvasVideos();
+      syncCoverAnimation();
+    };
+
+    document.addEventListener('visibilitychange', syncCoverAnimation);
+    syncCoverAnimation();
+
     // 1. Load WebGL Kawarp fluid moving blur from cover art (tries direct CORS first -> 0 Worker requests!)
     const loadKawarpCover = async () => {
       const artUrl = currentTrack.artworkUrl;
@@ -412,7 +428,7 @@ export function NowPlayingOverlay() {
           if (gen === generationRef.current && kawarpRef.current) {
             kawarpRef.current.loadImageElement(bitmap);
             kawarpRef.current.transitionDuration = 500;
-            if (!coverSuspendedRef.current) kawarpRef.current.start();
+            syncCoverAnimation();
           }
         } finally {
           bitmap.close();
@@ -434,7 +450,7 @@ export function NowPlayingOverlay() {
         const resolved = await fetchSpotifyRelayCanvas(currentTrack, abortCtrl.signal);
         if (gen !== generationRef.current) return;
         if (!resolved?.videoUrl) {
-          clearAllCanvasVideos();
+          showCoverFallback();
           return;
         }
 
@@ -543,12 +559,12 @@ export function NowPlayingOverlay() {
           for (const prev of [...layersRef.current]) {
             if (prev !== layerRec) releaseLayer(prev);
           }
-          kawarpRef.current?.stop();
           coverSuspendedRef.current = true;
+          syncCoverAnimation();
         }, 900);
       } catch {
         if (gen !== generationRef.current || abortCtrl.signal.aborted) return;
-        clearAllCanvasVideos();
+        showCoverFallback();
         // Indiachrome V2 retry backoff (3s, 10s, 30s) for transient relay errors
         const delays = [3000, 10_000, 30_000];
         const delay = delays[retryCountRef.current];
@@ -603,7 +619,7 @@ export function NowPlayingOverlay() {
     const events = ['pointermove', 'pointerdown', 'pointerleave', 'keydown', 'focusin', 'focusout'] as const;
     events.forEach((ev) => overlay.addEventListener(ev, onActivity, { passive: true }));
 
-    // 5. Continuous 60fps spring + 30fps ambient blur / Kawarp loop
+    // 5. Continuous 60fps spring + 30fps video ambient blur
     let rafId = 0;
     const tick = (now: number) => {
       if (gen !== generationRef.current) return;
@@ -630,13 +646,6 @@ export function NowPlayingOverlay() {
       if (!document.hidden && (!m.lastDraw || now - m.lastDraw >= 1000 / 30)) {
         m.lastDraw = now;
         drawAmbientFromVideo();
-        if (!coverSuspendedRef.current && kawarpRef.current) {
-          try {
-            kawarpRef.current.renderFrame((now / 1000) * 0.1);
-          } catch {
-            // Ignore WebGL context pause
-          }
-        }
       }
 
       rafId = requestAnimationFrame(tick);
@@ -651,6 +660,8 @@ export function NowPlayingOverlay() {
       if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
       if (fadeTimerRef.current) window.clearTimeout(fadeTimerRef.current);
       events.forEach((ev) => overlay.removeEventListener(ev, onActivity));
+      document.removeEventListener('visibilitychange', syncCoverAnimation);
+      kawarpRef.current?.stop();
     };
   }, [nowPlayingOpen, currentTrack?.id, currentTrack?.artworkUrl, canvasImmersive, videoMode, hasVideoService, clearAllCanvasVideos, releaseLayer]);
 
