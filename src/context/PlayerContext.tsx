@@ -1,0 +1,1621 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { audioEngine, EQ_PRESETS, type AudioEngineSnapshot } from '../lib/audioEngine';
+import { detectExactCodec, formatBadgeLabel, inspectAudioFile } from '../lib/audioInspector';
+import { applyTheme } from '../lib/colorTheme';
+import { generateDemoTracks } from '../lib/demoTracks';
+import { fetchAllMetroFuseLyrics, parseLyrics } from '../lib/lyricsEngine';
+import { pluginRuntime } from '../lib/pluginRuntime';
+import { storageDb } from '../lib/storageDb';
+import type {
+  AudioFormatInfo,
+  AudioQualityPreset,
+  CatalogAlbum,
+  CatalogArtist,
+  CatalogPlaylist,
+  HomeShelf,
+  HomeShelfItem,
+  InstalledPluginRecord,
+  LyricsDocument,
+  Playlist,
+  PluginFrontendInfo,
+  PluginLogEntry,
+  PluginPlaybackVideoResult,
+  PluginVideoCanvasResult,
+  RepeatMode,
+  ThemeMode,
+  Track,
+} from '../types/models';
+
+export type NavTab = 'home' | 'library' | 'history' | 'stats' | 'plugins' | 'search' | 'collection';
+export type DrawerTab = 'lyrics' | 'queue' | 'eq' | 'inspector' | null;
+export type PlayerBackgroundStyle = 'gradient' | 'blurred' | 'liquid' | 'solid';
+
+export interface CollectionViewState {
+  pluginId: string;
+  kind: 'album' | 'artist' | 'playlist';
+  id: string;
+  title: string;
+  subtitle?: string;
+  artwork?: string;
+  tracks: Track[];
+  albums?: CatalogAlbum[];
+  biography?: string;
+  monthlyListeners?: string;
+  relatedArtists?: CatalogArtist[];
+  playlists?: CatalogPlaylist[];
+}
+
+export interface HistoryEntry {
+  track: Track;
+  playedAt: number;
+}
+
+interface PlayerContextValue {
+  // Navigation & overlays
+  activeTab: NavTab;
+  setActiveTab: (tab: NavTab) => void;
+  drawerTab: DrawerTab;
+  setDrawerTab: (tab: DrawerTab) => void;
+  nowPlayingOpen: boolean;
+  nowPlayingOriginRect: DOMRect | null;
+  setNowPlayingOpen: (open: boolean) => void;
+  openNowPlayingFromRect: (rect: DOMRect | null) => void;
+  settingsOpen: boolean;
+  setSettingsOpen: (open: boolean) => void;
+  loginPluginId: string | null;
+  openPluginLogin: (pluginId: string) => void;
+  closePluginLogin: () => void;
+  collectionView: CollectionViewState | null;
+  collectionLoading: boolean;
+  collectionError: string | null;
+  openCollection: (
+    pluginId: string,
+    kind: 'album' | 'artist' | 'playlist',
+    id: string,
+    preview?: { title?: string; subtitle?: string; artwork?: string },
+  ) => Promise<void>;
+  closeCollection: () => void;
+  globalSearchQuery: string;
+  setGlobalSearchQuery: (q: string) => void;
+
+  // Library & History
+  tracks: Track[];
+  playlists: Playlist[];
+  history: HistoryEntry[];
+  importLocalFiles: (files: FileList | File[]) => Promise<number>;
+  loadDemoShowcase: () => Promise<void>;
+  deleteTrack: (trackId: string) => Promise<void>;
+  toggleLike: (trackId: string) => Promise<void>;
+  toggleDislike: (trackId: string) => Promise<void>;
+  canVoteTrack: (track: Track | null) => boolean;
+  createPlaylist: (name: string, description?: string) => Promise<Playlist>;
+  addTrackToPlaylist: (playlistId: string, trackId: string) => Promise<void>;
+  removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
+  deletePlaylist: (playlistId: string) => Promise<void>;
+
+  // Playback
+  queue: Track[];
+  queueIndex: number;
+  currentTrack: Track | null;
+  engineState: AudioEngineSnapshot;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  audioQuality: AudioQualityPreset;
+  proxyRemoteAudio: boolean;
+  setAudioQuality: (preset: AudioQualityPreset) => void;
+  setProxyRemoteAudio: (v: boolean) => void;
+  playTrack: (track: Track, newQueue?: Track[]) => Promise<void>;
+  playQueue: (tracks: Track[], startIndex?: number) => Promise<void>;
+  addToQueue: (tracks: Track[]) => void;
+  removeFromQueue: (index: number) => void;
+  clearQueue: () => void;
+  togglePlay: () => Promise<void>;
+  nextTrack: () => Promise<void>;
+  prevTrack: () => Promise<void>;
+  seek: (ms: number) => void;
+  setVolume: (v: number) => void;
+  toggleMute: () => void;
+  toggleShuffle: () => void;
+  cycleRepeat: () => void;
+
+  // Generic Plugin-Driven Radio / Autoplay / Canvas / Video
+  autoplay: boolean;
+  setAutoplay: (v: boolean) => void;
+  canStartRadio: (track: Track | null) => boolean;
+  radioContinuation: string | null;
+  radioLoading: boolean;
+  startRadio: (track: Track) => Promise<void>;
+  loadMoreRadio: () => Promise<void>;
+  hasVideoCanvasService: boolean;
+  videoCanvas: PluginVideoCanvasResult | null;
+  canvasEnabled: boolean;
+  setCanvasEnabled: (v: boolean) => void;
+  hasVideoService: boolean;
+  videoMode: boolean;
+  setVideoMode: (v: boolean) => void;
+  playbackVideo: PluginPlaybackVideoResult | null;
+  playbackVideoLoading: boolean;
+  videoMaxHeight: number;
+  setVideoMaxHeight: (h: number) => void;
+  retryPlaybackVideo: () => void;
+  setPlaybackRate: (rate: number) => void;
+
+  // Equalizer
+  eqEnabled: boolean;
+  eqPresetId: string;
+  eqGains: number[];
+  setEqEnabled: (enabled: boolean) => void;
+  applyEqPreset: (presetId: string) => void;
+  setEqBandGain: (bandIndex: number, db: number) => void;
+
+  // Lyrics
+  lyrics: LyricsDocument | null;
+  lyricsCandidates: LyricsDocument[];
+  lyricsLoading: boolean;
+  selectLyricsSource: (doc: LyricsDocument) => Promise<void>;
+  refreshLyrics: (forceOnline?: boolean) => Promise<void>;
+  saveCustomLyrics: (rawText: string) => Promise<void>;
+  importLyricsFile: (file: File) => Promise<void>;
+
+  // Appearance (Desktop Theme parity)
+  theme: ThemeMode;
+  setTheme: (mode: ThemeMode) => void;
+  pureBlack: boolean;
+  setPureBlack: (enabled: boolean) => void;
+  playerBgStyle: PlayerBackgroundStyle;
+  setPlayerBgStyle: (style: PlayerBackgroundStyle) => void;
+
+  // Plugins & Music Frontends
+  plugins: InstalledPluginRecord[];
+  pluginLogs: PluginLogEntry[];
+  homeFrontends: PluginFrontendInfo[];
+  homeSelection: string; // 'offline' | pluginId
+  selectHomeFrontend: (selection: string) => Promise<void>;
+  homeShelves: HomeShelf[];
+  homeContinuation: string | null;
+  homeLoading: boolean;
+  homeError: string | null;
+  refreshHomeShelves: () => Promise<void>;
+  loadMoreHomeShelves: () => Promise<void>;
+  pluginLibraryItems: HomeShelfItem[];
+  pluginLibraryContinuation: string | null;
+  pluginLibraryLoading: boolean;
+  pluginLibraryError: string | null;
+  refreshPluginLibrary: (likedSongsOnly?: boolean) => Promise<void>;
+  loadMorePluginLibrary: (likedSongsOnly?: boolean) => Promise<void>;
+  installMfpBuffer: (buffer: ArrayBuffer, meta?: { sourceUrl?: string; expectedSha256?: string }) => Promise<InstalledPluginRecord>;
+  togglePluginEnabled: (pluginId: string, enabled: boolean) => Promise<void>;
+  uninstallPlugin: (pluginId: string) => Promise<void>;
+
+  // Toast
+  toast: string | null;
+  showToast: (message: string) => void;
+}
+
+const PlayerContext = createContext<PlayerContextValue | null>(null);
+
+const PREFS_KEY = 'metrofuse-web-prefs-v1';
+
+interface SavedPrefs {
+  theme?: ThemeMode;
+  pureBlack?: boolean;
+  playerBgStyle?: PlayerBackgroundStyle;
+  audioQuality?: AudioQualityPreset;
+  proxyRemoteAudio?: boolean;
+  autoplay?: boolean;
+  canvasEnabled?: boolean;
+  videoMaxHeight?: number;
+  eqEnabled?: boolean;
+  eqPresetId?: string;
+  eqGains?: number[];
+  homeSelection?: string;
+}
+
+function readPrefs(): SavedPrefs {
+  try {
+    return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') as SavedPrefs;
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(patch: Partial<SavedPrefs>) {
+  try {
+    const next = { ...readPrefs(), ...patch };
+    localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function PlayerProvider({ children }: { children: React.ReactNode }) {
+  const initialPrefs = useMemo(() => readPrefs(), []);
+
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>(null);
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [nowPlayingOriginRect, setNowPlayingOriginRect] = useState<DOMRect | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [loginPluginId, setLoginPluginId] = useState<string | null>(null);
+  const [collectionView, setCollectionView] = useState<CollectionViewState | null>(null);
+  const [collectionLoading, setCollectionLoading] = useState(false);
+  const [collectionError, setCollectionError] = useState<string | null>(null);
+  const returnTabRef = useRef<NavTab>('home');
+
+  const openNowPlayingFromRect = useCallback((rect: DOMRect | null) => {
+    setNowPlayingOriginRect(rect);
+    setNowPlayingOpen(true);
+  }, []);
+  const openPluginLogin = useCallback((pluginId: string) => setLoginPluginId(pluginId), []);
+  const closePluginLogin = useCallback(() => setLoginPluginId(null), []);
+
+  const openCollection = useCallback(
+    async (
+      pluginId: string,
+      kind: 'album' | 'artist' | 'playlist',
+      id: string,
+      preview?: { title?: string; subtitle?: string; artwork?: string },
+    ) => {
+      if (activeTab !== 'collection') {
+        returnTabRef.current = activeTab;
+      }
+      setActiveTab('collection');
+      setCollectionLoading(true);
+      setCollectionError(null);
+      setCollectionView({
+        pluginId,
+        kind,
+        id,
+        title: preview?.title || (kind === 'playlist' ? 'Playlist' : kind === 'album' ? 'Album' : 'Artist'),
+        subtitle: preview?.subtitle,
+        artwork: preview?.artwork,
+        tracks: [],
+      });
+      try {
+        const detail = await pluginRuntime.fetchCatalogDetail(pluginId, kind, id);
+        if (!detail) {
+          setCollectionError(`Could not load ${kind} details.`);
+          return;
+        }
+        const resolvedTitle = 'title' in detail ? detail.title : detail.name;
+        const resolvedSub =
+          'artist' in detail ? detail.artist : 'author' in detail ? detail.author : 'Artist';
+        setCollectionView({
+          pluginId,
+          kind,
+          id: detail.id,
+          title: resolvedTitle || preview?.title || kind,
+          subtitle: resolvedSub || preview?.subtitle,
+          artwork: detail.artwork || preview?.artwork,
+          tracks: detail.tracks ?? [],
+          albums: 'albums' in detail ? detail.albums : undefined,
+          biography: 'biography' in detail ? detail.biography : undefined,
+          monthlyListeners: 'monthlyListeners' in detail ? detail.monthlyListeners : undefined,
+          relatedArtists: 'relatedArtists' in detail ? detail.relatedArtists : undefined,
+          playlists: 'playlists' in detail ? detail.playlists : undefined,
+        });
+      } catch (err) {
+        setCollectionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setCollectionLoading(false);
+      }
+    },
+    [activeTab],
+  );
+
+  const closeCollection = useCallback(() => {
+    setActiveTab(returnTabRef.current === 'collection' ? 'home' : returnTabRef.current);
+  }, []);
+  const [globalSearchQuery, setGlobalSearchQuery] = useState('');
+
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [queueIndex, setQueueIndex] = useState(-1);
+  const [engineState, setEngineState] = useState<AudioEngineSnapshot>(() => audioEngine.getSnapshot());
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState<RepeatMode>('off');
+  const [audioQuality, setAudioQualityState] = useState<AudioQualityPreset>(initialPrefs.audioQuality ?? 'HIGH');
+  const [proxyRemoteAudio, setProxyRemoteAudioState] = useState<boolean>(initialPrefs.proxyRemoteAudio ?? true);
+  const [autoplay, setAutoplayState] = useState<boolean>(initialPrefs.autoplay ?? true);
+  const [radioContinuation, setRadioContinuation] = useState<string | null>(null);
+  const [radioSeedTrack, setRadioSeedTrack] = useState<Track | null>(null);
+  const [radioLoading, setRadioLoading] = useState(false);
+
+  const [canvasEnabled, setCanvasEnabledState] = useState<boolean>(initialPrefs.canvasEnabled ?? true);
+  const [videoCanvas, setVideoCanvas] = useState<PluginVideoCanvasResult | null>(null);
+  const [videoMode, setVideoModeState] = useState(false);
+  const [playbackVideo, setPlaybackVideo] = useState<PluginPlaybackVideoResult | null>(null);
+  const [playbackVideoLoading, setPlaybackVideoLoading] = useState(false);
+  const [videoRetryNonce, setVideoRetryNonce] = useState(0);
+  const [videoMaxHeight, setVideoMaxHeightState] = useState<number>(initialPrefs.videoMaxHeight ?? 1080);
+
+  const [eqEnabled, setEqEnabledState] = useState<boolean>(initialPrefs.eqEnabled ?? true);
+  const [eqPresetId, setEqPresetId] = useState<string>(initialPrefs.eqPresetId ?? 'flat');
+  const [eqGains, setEqGains] = useState<number[]>(initialPrefs.eqGains ?? EQ_PRESETS[0].gains.slice());
+
+  const [lyrics, setLyrics] = useState<LyricsDocument | null>(null);
+  const [lyricsCandidates, setLyricsCandidates] = useState<LyricsDocument[]>([]);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const lyricsReqIdRef = useRef(0);
+
+  const [theme, setThemeState] = useState<ThemeMode>(initialPrefs.theme ?? 'lavender');
+  const [pureBlack, setPureBlackState] = useState<boolean>(initialPrefs.pureBlack ?? false);
+  const [playerBgStyle, setPlayerBgStyleState] = useState<PlayerBackgroundStyle>(initialPrefs.playerBgStyle ?? 'gradient');
+
+  const [plugins, setPlugins] = useState<InstalledPluginRecord[]>([]);
+  const [pluginLogs, setPluginLogs] = useState<PluginLogEntry[]>([]);
+  const [homeFrontends, setHomeFrontends] = useState<PluginFrontendInfo[]>([]);
+  const [homeSelection, setHomeSelectionState] = useState<string>(initialPrefs.homeSelection ?? 'offline');
+  const [homeShelves, setHomeShelves] = useState<HomeShelf[]>([]);
+  const [homeContinuation, setHomeContinuation] = useState<string | null>(null);
+  const [homeLoading, setHomeLoading] = useState(false);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const [pluginLibraryItems, setPluginLibraryItems] = useState<HomeShelfItem[]>([]);
+  const [pluginLibraryContinuation, setPluginLibraryContinuation] = useState<string | null>(null);
+  const [pluginLibraryLoading, setPluginLibraryLoading] = useState(false);
+  const [pluginLibraryError, setPluginLibraryError] = useState<string | null>(null);
+  const homeSelectionRef = useRef(homeSelection);
+  homeSelectionRef.current = homeSelection;
+
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
+  const queueRef = useRef(queue);
+  const queueIndexRef = useRef(queueIndex);
+  const tracksRef = useRef(tracks);
+  const shuffleRef = useRef(shuffle);
+  const repeatRef = useRef(repeat);
+  const qualityRef = useRef(audioQuality);
+  const proxyRef = useRef(proxyRemoteAudio);
+  const autoplayRef = useRef(autoplay);
+  const radioContRef = useRef(radioContinuation);
+  const radioSeedRef = useRef(radioSeedTrack);
+  const playbackGenRef = useRef(0);
+  const upgradeTimerRef = useRef<number | null>(null);
+
+  queueRef.current = queue;
+  queueIndexRef.current = queueIndex;
+  tracksRef.current = tracks;
+  shuffleRef.current = shuffle;
+  repeatRef.current = repeat;
+  qualityRef.current = audioQuality;
+  proxyRef.current = proxyRemoteAudio;
+  autoplayRef.current = autoplay;
+  radioContRef.current = radioContinuation;
+  radioSeedRef.current = radioSeedTrack;
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const setTheme = useCallback((mode: ThemeMode) => {
+    setThemeState(mode);
+    savePrefs({ theme: mode });
+  }, []);
+
+  const setPureBlack = useCallback((enabled: boolean) => {
+    setPureBlackState(enabled);
+    savePrefs({ pureBlack: enabled });
+  }, []);
+
+  const setPlayerBgStyle = useCallback((style: PlayerBackgroundStyle) => {
+    setPlayerBgStyleState(style);
+    savePrefs({ playerBgStyle: style });
+  }, []);
+
+  const setAudioQuality = useCallback((preset: AudioQualityPreset) => {
+    setAudioQualityState(preset);
+    savePrefs({ audioQuality: preset });
+  }, []);
+
+  const setProxyRemoteAudio = useCallback((v: boolean) => {
+    setProxyRemoteAudioState(v);
+    savePrefs({ proxyRemoteAudio: v });
+  }, []);
+
+  const setAutoplay = useCallback((v: boolean) => {
+    setAutoplayState(v);
+    savePrefs({ autoplay: v });
+  }, []);
+
+  const setCanvasEnabled = useCallback((v: boolean) => {
+    setCanvasEnabledState(v);
+    savePrefs({ canvasEnabled: v });
+  }, []);
+
+  const setVideoMaxHeight = useCallback((h: number) => {
+    setVideoMaxHeightState(h);
+    savePrefs({ videoMaxHeight: h });
+    setPlaybackVideo((prev) => {
+      if (!prev?.variants?.length) return prev;
+      if (prev.expiresAtMillis && prev.expiresAtMillis <= Date.now() + 30_000) return prev;
+      const match =
+        prev.variants.find((v) => v.height === h) ??
+        prev.variants.find((v) => (v.height ?? 0) <= h) ??
+        prev.variants[prev.variants.length - 1];
+      if (!match || match.url === prev.url) return prev;
+      return {
+        ...prev,
+        url: match.url,
+        mimeType: match.mimeType ?? prev.mimeType,
+        codecs: match.codecs ?? prev.codecs,
+        width: match.width ?? prev.width,
+        height: match.height ?? prev.height,
+        fps: match.fps ?? prev.fps,
+        bitrate: match.bitrate ?? prev.bitrate,
+        itag: match.itag ?? prev.itag,
+        contentLengthBytes: match.contentLengthBytes ?? prev.contentLengthBytes,
+      };
+    });
+  }, []);
+
+  const retryPlaybackVideo = useCallback(() => {
+    setPlaybackVideo(null);
+    setVideoRetryNonce((n) => n + 1);
+  }, []);
+
+  const setPlaybackRate = useCallback((rate: number) => {
+    audioEngine.setPlaybackRate(rate);
+  }, []);
+
+  const setVideoMode = useCallback((v: boolean) => {
+    setVideoModeState(v);
+  }, []);
+
+  const canVoteTrack = useCallback(
+    (track: Track | null) => {
+      if (!track || track.source !== 'plugin') return false;
+      return pluginRuntime.supportsSongVotes(track.pluginId);
+    },
+    // Re-evaluate when plugins / login state changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plugins, homeFrontends],
+  );
+
+  const canStartRadio = useCallback(
+    (track: Track | null) => {
+      if (!track) return false;
+      return pluginRuntime.supportsRecommendations(track.pluginId ?? (homeSelection !== 'offline' ? homeSelection : undefined));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plugins, homeFrontends, homeSelection],
+  );
+
+  const hasVideoCanvasService = useMemo(
+    () =>
+      pluginRuntime.hasService('artwork.video-canvas/v1', currentTrack?.pluginId) ||
+      pluginRuntime.hasService('artwork.canvas/v1', currentTrack?.pluginId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plugins, currentTrack?.pluginId],
+  );
+
+  const hasVideoService = useMemo(
+    () => pluginRuntime.hasService('playback.video/v1', currentTrack?.pluginId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plugins, currentTrack?.pluginId],
+  );
+
+  // Fullscreen Canvas is loaded directly in NowPlayingOverlay via IndiaChrome's canvas-relay worker (0 Worker quota cost).
+  // Keep videoCanvas null on track change so background browsing/listening never burns Cloudflare Worker requests.
+  useEffect(() => {
+    setVideoCanvas(null);
+  }, [currentTrack?.id, canvasEnabled]);
+
+  // Resolve plugin Music Video (playback.video/v1) when user enables Video mode or switches track/resolution
+  const playbackVideoTrackIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    if (!videoMode || !currentTrack || !hasVideoService) {
+      playbackVideoTrackIdRef.current = null;
+      setPlaybackVideo(null);
+      setPlaybackVideoLoading(false);
+      return;
+    }
+    const sameTrack = playbackVideoTrackIdRef.current === currentTrack.id;
+    // If we already resolved variants for this exact track & non-expired URL matching the requested height, skip extra network call
+    if (
+      sameTrack &&
+      videoRetryNonce === 0 &&
+      playbackVideo?.variants?.length &&
+      (!playbackVideo.expiresAtMillis || playbackVideo.expiresAtMillis > Date.now() + 30_000) &&
+      playbackVideo.height &&
+      playbackVideo.height <= videoMaxHeight &&
+      (playbackVideo.height === videoMaxHeight ||
+        !playbackVideo.availableHeights?.some((h) => h <= videoMaxHeight && h > playbackVideo.height!))
+    ) {
+      return;
+    }
+    if (!sameTrack) {
+      setPlaybackVideo(null);
+    }
+    setPlaybackVideoLoading(true);
+    void (async () => {
+      try {
+        const res = await pluginRuntime.resolvePlaybackVideo(currentTrack, videoMaxHeight);
+        if (!cancelled) {
+          playbackVideoTrackIdRef.current = currentTrack.id;
+          setPlaybackVideo(res);
+          if (!res) showToast('No video stream available for this track');
+        }
+      } finally {
+        if (!cancelled) setPlaybackVideoLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoMode, currentTrack?.id, videoMaxHeight, videoRetryNonce, hasVideoService, showToast]);
+
+  useEffect(() => {
+    void applyTheme(theme, currentTrack?.artworkUrl);
+  }, [theme, currentTrack?.artworkUrl]);
+
+  useEffect(() => {
+    document.documentElement.dataset.pureBlack = pureBlack ? 'true' : 'false';
+  }, [pureBlack]);
+
+  useEffect(() => {
+    audioEngine.setEqEnabled(eqEnabled);
+    audioEngine.setEqGains(eqGains);
+  }, [eqEnabled, eqGains]);
+
+  const setEqEnabled = useCallback((enabled: boolean) => {
+    setEqEnabledState(enabled);
+    savePrefs({ eqEnabled: enabled });
+  }, []);
+
+  const applyEqPreset = useCallback((presetId: string) => {
+    const found = EQ_PRESETS.find((p) => p.id === presetId);
+    if (!found) return;
+    setEqPresetId(found.id);
+    setEqGains(found.gains.slice());
+    savePrefs({ eqPresetId: found.id, eqGains: found.gains.slice() });
+  }, []);
+
+  const setEqBandGain = useCallback((bandIndex: number, db: number) => {
+    setEqPresetId('custom');
+    setEqGains((prev) => {
+      const next = prev.slice();
+      next[bandIndex] = db;
+      savePrefs({ eqPresetId: 'custom', eqGains: next });
+      return next;
+    });
+  }, []);
+
+  const loadHomeForSelection = useCallback(async (selection: string, continuation: string | null = null) => {
+    if (selection === 'offline') {
+      setHomeShelves([]);
+      setHomeContinuation(null);
+      setHomeError(null);
+      setHomeLoading(false);
+      return;
+    }
+    setHomeLoading(true);
+    setHomeError(null);
+    try {
+      const page = await pluginRuntime.fetchHomeForPlugin(selection, continuation);
+      setHomeShelves((prev) => (continuation ? [...prev, ...page.shelves] : page.shelves));
+      setHomeContinuation(page.continuation);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setHomeError(msg);
+      if (!continuation) setHomeShelves([]);
+    } finally {
+      setHomeLoading(false);
+    }
+  }, []);
+
+  const loadLibraryForSelection = useCallback(
+    async (selection: string, continuation: string | null = null, likedSongsOnly = false) => {
+      if (selection === 'offline' || !pluginRuntime.hasPluginLibrary(selection)) {
+        setPluginLibraryItems([]);
+        setPluginLibraryContinuation(null);
+        setPluginLibraryError(null);
+        setPluginLibraryLoading(false);
+        return;
+      }
+      setPluginLibraryLoading(true);
+      setPluginLibraryError(null);
+      try {
+        const page = await pluginRuntime.fetchLibraryForPlugin(selection, { continuation, likedSongsOnly });
+        if (homeSelectionRef.current !== selection) return;
+        setPluginLibraryItems((prev) => (continuation ? [...prev, ...page.items] : page.items));
+        setPluginLibraryContinuation(page.continuation);
+      } catch (err) {
+        if (homeSelectionRef.current !== selection) return;
+        setPluginLibraryError(err instanceof Error ? err.message : String(err));
+        if (!continuation) setPluginLibraryItems([]);
+      } finally {
+        setPluginLibraryLoading(false);
+      }
+    },
+    [],
+  );
+
+  const selectHomeFrontend = useCallback(
+    async (selection: string) => {
+      setHomeSelectionState(selection);
+      homeSelectionRef.current = selection;
+      savePrefs({ homeSelection: selection });
+      await Promise.all([
+        loadHomeForSelection(selection, null),
+        loadLibraryForSelection(selection, null, false),
+      ]);
+    },
+    [loadHomeForSelection, loadLibraryForSelection],
+  );
+
+  const refreshHomeShelves = useCallback(async () => {
+    const sel = homeSelectionRef.current;
+    if (sel === 'offline') {
+      setHomeShelves([]);
+      setHomeContinuation(null);
+      setHomeError(null);
+      return;
+    }
+    await loadHomeForSelection(sel, null);
+  }, [loadHomeForSelection]);
+
+  const loadMoreHomeShelves = useCallback(async () => {
+    const sel = homeSelectionRef.current;
+    if (sel === 'offline' || !homeContinuation || homeLoading) return;
+    await loadHomeForSelection(sel, homeContinuation);
+  }, [homeContinuation, homeLoading, loadHomeForSelection]);
+
+  const refreshPluginLibrary = useCallback(
+    async (likedSongsOnly = false) => {
+      await loadLibraryForSelection(homeSelectionRef.current, null, likedSongsOnly);
+    },
+    [loadLibraryForSelection],
+  );
+
+  const loadMorePluginLibrary = useCallback(
+    async (likedSongsOnly = false) => {
+      if (!pluginLibraryContinuation || pluginLibraryLoading) return;
+      await loadLibraryForSelection(homeSelectionRef.current, pluginLibraryContinuation, likedSongsOnly);
+    },
+    [loadLibraryForSelection, pluginLibraryContinuation, pluginLibraryLoading],
+  );
+
+  const loadLyricsForTrack = useCallback(async (track: Track | null, forceOnline = false) => {
+    const reqId = ++lyricsReqIdRef.current;
+    if (!track) {
+      setLyrics(null);
+      setLyricsCandidates([]);
+      return;
+    }
+    setLyricsLoading(true);
+    setLyricsCandidates([]);
+    try {
+      if (!forceOnline) {
+        const cached = await storageDb.getLyrics(track.id);
+        if (reqId !== lyricsReqIdRef.current) return;
+        if (cached && cached.lines.length > 0) {
+          setLyrics(cached);
+          setLyricsCandidates([cached]);
+          return;
+        }
+        if (track.embeddedLyrics) {
+          const parsed = parseLyrics(track.embeddedLyrics, track.source === 'demo' ? 'MetroFuse MLX' : 'Embedded Tag');
+          if (parsed.lines.length > 0) {
+            setLyrics(parsed);
+            setLyricsCandidates([parsed]);
+            return;
+          }
+        }
+        // Live Apple Music / Bini word-synced lyrics are fetched directly by @uimaxbai/am-lyrics (0 Worker requests).
+        setLyrics(null);
+        return;
+      }
+
+      const [pluginDoc] = await Promise.all([
+        pluginRuntime.resolvePluginLyrics(track).catch(() => null),
+      ]);
+      const { best, candidates } = await fetchAllMetroFuseLyrics(track, pluginDoc);
+      if (reqId !== lyricsReqIdRef.current) return;
+
+      setLyricsCandidates(candidates);
+
+      if (best && best.lines.length > 0) {
+        setLyrics(best);
+        await storageDb.saveLyrics(track.id, best);
+        return;
+      }
+
+      setLyrics(null);
+    } finally {
+      if (reqId === lyricsReqIdRef.current) {
+        setLyricsLoading(false);
+      }
+    }
+  }, []);
+
+  const selectLyricsSource = useCallback(
+    async (doc: LyricsDocument) => {
+      setLyrics(doc);
+      if (currentTrack) {
+        await storageDb.saveLyrics(currentTrack.id, doc);
+      }
+    },
+    [currentTrack],
+  );
+
+  const startTrackPlayback = useCallback(
+    async (track: Track) => {
+      pluginRuntime.emitEvent('track_changed', {
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+      });
+      setHistory((prev) => [{ track, playedAt: Date.now() }, ...prev].slice(0, 150));
+      void loadLyricsForTrack(track, false);
+      // Generically enrich track metadata via plugin metadataSources if any fields are missing
+      if (track.source === 'plugin' && (!track.artist || track.artist === 'Unknown Artist' || !track.durationMs)) {
+        void pluginRuntime.resolvePluginMetadata(track).then((patch) => {
+          if (!patch) return;
+          setQueue((prev) => prev.map((t) => (t.id === track.id ? { ...t, ...patch } : t)));
+        });
+      }
+
+      if (track.source !== 'plugin') {
+        const updated: Track = {
+          ...track,
+          playCount: (track.playCount ?? 0) + 1,
+          lastPlayedAt: Date.now(),
+        };
+        setTracks((prev) => prev.map((t) => (t.id === track.id ? updated : t)));
+        void storageDb.saveTrack(updated);
+      }
+
+      if (track.source === 'local' || track.source === 'demo') {
+        const blob = await storageDb.getAudioBlob(track.id);
+        if (!blob) {
+          showToast(`Audio file missing from storage for "${track.title}"`);
+          return;
+        }
+        const blobUrl = URL.createObjectURL(blob);
+        await audioEngine.loadAndPlay(blobUrl, {
+          isBlobUrl: true,
+          durationHintMs: track.durationMs,
+        });
+        return;
+      }
+
+      if (track.streamUrl) {
+        await audioEngine.loadAndPlay(track.streamUrl, {
+          isHls: track.transport === 'HLS',
+          durationHintMs: track.durationMs,
+          useProxyForRemote: proxyRef.current,
+        });
+        return;
+      }
+
+      const myGen = ++playbackGenRef.current;
+      if (upgradeTimerRef.current) {
+        window.clearTimeout(upgradeTimerRef.current);
+        upgradeTimerRef.current = null;
+      }
+
+      const toAudioFormat = (
+        stream: NonNullable<Awaited<ReturnType<typeof pluginRuntime.resolveAudioStream>>['stream']>,
+        resolvedPluginId?: string,
+      ): AudioFormatInfo => {
+        const exactCodec = detectExactCodec(stream.codec, stream.mimeType, stream.locator);
+        const bitrateKbps = stream.bitrate ? (stream.bitrate > 10_000 ? stream.bitrate / 1000 : stream.bitrate) : undefined;
+        const bitDepthVal =
+          stream.bitDepth ?? (stream.attributes?.bitDepth ? Number(stream.attributes.bitDepth) || undefined : undefined);
+        const sourcePluginName = resolvedPluginId
+          ? pluginRuntime.getInstalled().find((p) => p.id === resolvedPluginId)?.manifest.name || resolvedPluginId
+          : undefined;
+        const baseFmt = {
+          container: stream.mimeType?.split('/')[1]?.split(';')[0]?.toUpperCase() || exactCodec,
+          codec: exactCodec,
+          sampleRateHz: stream.sampleRate || undefined,
+          bitDepth: bitDepthVal,
+          bitrateKbps,
+          lossless: /^(FLAC|ALAC|PCM)$/i.test(exactCodec) || stream.attributes?.lossless === 'true',
+          hiRes: Boolean((stream.sampleRate && stream.sampleRate > 48000) || (bitDepthVal && bitDepthVal > 16)),
+          fileSizeBytes: stream.contentLength || undefined,
+          sourceLabel: sourcePluginName,
+          sourcePluginId: resolvedPluginId,
+        };
+        return { ...baseFmt, badgeLabel: formatBadgeLabel(baseFmt) };
+      };
+
+      // Sequential fast-start plan: start on the fastest non-lossless source immediately, then silently upgrade
+      // to the #1 higher-quality/lossless source once playback is running (zero parallel resolve racing!).
+      const fastPlan = pluginRuntime.getFastStartPlan(track, qualityRef.current);
+      const failedPlugins: string[] = [];
+      let played = false;
+      let playedPluginId: string | undefined;
+      let lastError: { code?: string; message?: string } | undefined;
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (myGen !== playbackGenRef.current) return;
+        const useFastFirst = attempt === 0 && fastPlan && !failedPlugins.includes(fastPlan.fastPluginId);
+        const resolved = await pluginRuntime.resolveAudioStream(
+          track,
+          qualityRef.current,
+          failedPlugins,
+          useFastFirst ? [fastPlan.fastPluginId] : undefined,
+        );
+        if (myGen !== playbackGenRef.current) return;
+        if (!resolved.stream?.locator) {
+          if (useFastFirst) {
+            failedPlugins.push(fastPlan.fastPluginId);
+            continue;
+          }
+          lastError = resolved.error;
+          break;
+        }
+        const stream = resolved.stream;
+        const resolvedFormat = toAudioFormat(stream, resolved.pluginId);
+        const resolvedDurationMs = stream.durationSeconds ? Math.round(stream.durationSeconds * 1000) : track.durationMs;
+        setQueue((prev) =>
+          prev.map((t) =>
+            t.id === track.id ? { ...t, format: resolvedFormat, durationMs: resolvedDurationMs || t.durationMs } : t,
+          ),
+        );
+
+        const isHls = stream.transport === 'HLS' || /\.m3u8(\?|$)/i.test(stream.locator);
+        const bypassProxy = stream.attributes?.directCors === 'true';
+        const ok = await audioEngine.loadAndPlay(stream.locator, {
+          isHls,
+          durationHintMs: resolvedDurationMs,
+          useProxyForRemote: bypassProxy ? false : proxyRef.current,
+        });
+        if (myGen !== playbackGenRef.current) return;
+        if (ok) {
+          played = true;
+          playedPluginId = resolved.pluginId;
+          break;
+        }
+        if (resolved.pluginId) {
+          failedPlugins.push(resolved.pluginId);
+          showToast(`${resolvedFormat.badgeLabel || 'Stream'} failed — trying fallback source...`);
+        } else {
+          break;
+        }
+      }
+
+      if (!played && lastError) {
+        showToast(lastError.message || `Could not resolve stream (${lastError.code || 'UNAVAILABLE'})`);
+        return;
+      }
+
+      // Deferred sequential lossless upgrade (only if we started on the fast lower-tier source)
+      if (played && fastPlan && playedPluginId === fastPlan.fastPluginId && fastPlan.upgradePluginIds.length > 0) {
+        upgradeTimerRef.current = window.setTimeout(() => {
+          upgradeTimerRef.current = null;
+          if (myGen !== playbackGenRef.current) return;
+          void (async () => {
+            const upgraded = await pluginRuntime.resolveAudioStream(
+              track,
+              qualityRef.current,
+              failedPlugins,
+              fastPlan.upgradePluginIds,
+            );
+            if (myGen !== playbackGenRef.current || !upgraded.stream?.locator) return;
+            const upStream = upgraded.stream;
+            const upFormat = toAudioFormat(upStream, upgraded.pluginId);
+            const upDurationMs = upStream.durationSeconds ? Math.round(upStream.durationSeconds * 1000) : track.durationMs;
+            const upHls = upStream.transport === 'HLS' || /\.m3u8(\?|$)/i.test(upStream.locator);
+            const upBypass = upStream.attributes?.directCors === 'true';
+            const swapped = await audioEngine.seamlessSwap(upStream.locator, {
+              isHls: upHls,
+              durationHintMs: upDurationMs,
+              useProxyForRemote: upBypass ? false : proxyRef.current,
+            });
+            if (!swapped || myGen !== playbackGenRef.current) return;
+            setQueue((prev) =>
+              prev.map((t) =>
+                t.id === track.id ? { ...t, format: upFormat, durationMs: upDurationMs || t.durationMs } : t,
+              ),
+            );
+            showToast(`Upgraded to ${upFormat.badgeLabel || 'FLAC'}`);
+          })();
+        }, 900);
+      }
+    },
+    [loadLyricsForTrack, showToast],
+  );
+
+  const playQueue = useCallback(
+    async (newTracks: Track[], startIndex = 0) => {
+      if (newTracks.length === 0) return;
+      const idx = Math.max(0, Math.min(startIndex, newTracks.length - 1));
+      setQueue(newTracks);
+      setQueueIndex(idx);
+      pluginRuntime.emitEvent('queue_changed', { length: newTracks.length, index: idx });
+      await startTrackPlayback(newTracks[idx]);
+    },
+    [startTrackPlayback],
+  );
+
+  const playTrack = useCallback(
+    async (track: Track, newQueue?: Track[]) => {
+      if (newQueue && newQueue.length > 0) {
+        const idx = Math.max(0, newQueue.findIndex((t) => t.id === track.id));
+        await playQueue(newQueue, idx);
+        return;
+      }
+      const existingIdx = queueRef.current.findIndex((t) => t.id === track.id);
+      if (existingIdx >= 0) {
+        setQueueIndex(existingIdx);
+        await startTrackPlayback(queueRef.current[existingIdx]);
+      } else {
+        await playQueue([track], 0);
+      }
+    },
+    [playQueue, startTrackPlayback],
+  );
+
+  const addToQueue = useCallback(
+    (incoming: Track[]) => {
+      if (incoming.length === 0) return;
+      setQueue((prev) => [...prev, ...incoming]);
+      showToast(`Added ${incoming.length === 1 ? `"${incoming[0].title}"` : `${incoming.length} songs`} to queue`);
+    },
+    [showToast],
+  );
+
+  const removeFromQueue = useCallback((index: number) => {
+    setQueue((prev) => prev.filter((_, i) => i !== index));
+    setQueueIndex((prev) => {
+      if (index < prev) return prev - 1;
+      if (index === prev) return Math.min(prev, queueRef.current.length - 2);
+      return prev;
+    });
+  }, []);
+
+  const clearQueue = useCallback(() => {
+    audioEngine.stop();
+    setQueue([]);
+    setQueueIndex(-1);
+    setLyrics(null);
+  }, []);
+
+  const startRadio = useCallback(
+    async (seedTrack: Track) => {
+      setRadioLoading(true);
+      try {
+        const page = await pluginRuntime.fetchRecommendations(seedTrack, { limit: 25 });
+        const seen = new Set<string>([seedTrack.id]);
+        const fresh = page.tracks.filter((t) => {
+          if (seen.has(t.id)) return false;
+          seen.add(t.id);
+          return true;
+        });
+        if (fresh.length === 0) {
+          showToast('No similar tracks found');
+          return;
+        }
+        setRadioSeedTrack(seedTrack);
+        setRadioContinuation(page.continuation);
+        const isAlreadyPlaying = queueRef.current[queueIndexRef.current]?.id === seedTrack.id;
+        if (isAlreadyPlaying) {
+          const idx = queueIndexRef.current;
+          const nextQueue = [...queueRef.current.slice(0, idx + 1), ...fresh];
+          setQueue(nextQueue);
+          showToast(`Queued ${fresh.length} radio tracks`);
+        } else {
+          await playQueue([seedTrack, ...fresh], 0);
+          showToast(`Started radio from "${seedTrack.title}" (${fresh.length} tracks)`);
+        }
+      } catch (err) {
+        console.warn('[radio] startRadio failed:', err);
+        showToast(err instanceof Error ? `Radio failed: ${err.message}` : 'Failed to load recommendations');
+      } finally {
+        setRadioLoading(false);
+      }
+    },
+    [playQueue, showToast],
+  );
+
+  const loadMoreRadio = useCallback(async () => {
+    const seed = radioSeedRef.current ?? queueRef.current[queueIndexRef.current];
+    if (!seed || radioLoading) return;
+    setRadioLoading(true);
+    try {
+      const sameSeed = radioSeedRef.current?.id === seed.id;
+      const page = await pluginRuntime.fetchRecommendations(seed, {
+        continuation: sameSeed ? radioContRef.current : null,
+        limit: 20,
+      });
+      const existing = new Set(queueRef.current.map((t) => t.id));
+      const fresh = page.tracks.filter((t) => !existing.has(t.id));
+      setRadioContinuation(page.continuation);
+      if (fresh.length > 0) {
+        setQueue((prev) => [...prev, ...fresh]);
+        showToast(`Added ${fresh.length} similar tracks`);
+      } else {
+        showToast('No more similar tracks found');
+      }
+    } catch (err) {
+      console.warn('[radio] loadMoreRadio failed:', err);
+      showToast(err instanceof Error ? `Radio failed: ${err.message}` : 'Failed to load more tracks');
+    } finally {
+      setRadioLoading(false);
+    }
+  }, [radioLoading, showToast]);
+
+  const nextTrack = useCallback(async () => {
+    const q = queueRef.current;
+    const idx = queueIndexRef.current;
+    if (q.length === 0) return;
+    if (repeatRef.current === 'one' && idx >= 0) {
+      audioEngine.seek(0);
+      await audioEngine.play();
+      return;
+    }
+    let nextIdx = idx + 1;
+    if (shuffleRef.current && q.length > 1) {
+      do {
+        nextIdx = Math.floor(Math.random() * q.length);
+      } while (nextIdx === idx);
+    } else if (nextIdx >= q.length) {
+      if (repeatRef.current === 'all') {
+        nextIdx = 0;
+      } else if (autoplayRef.current && idx >= 0 && pluginRuntime.supportsRecommendations()) {
+        // Generic plugin-powered Autoplay when reaching the end of the queue
+        const seed = q[idx];
+        const sameSeed = radioSeedRef.current?.id === seed.id;
+        const page = await pluginRuntime.fetchRecommendations(seed, {
+          continuation: sameSeed ? radioContRef.current : null,
+          limit: 15,
+        });
+        const existing = new Set(q.map((t) => t.id));
+        const fresh = page.tracks.filter((t) => !existing.has(t.id));
+        setRadioSeedTrack(seed);
+        setRadioContinuation(page.continuation);
+        if (fresh.length === 0) return;
+        const extended = [...q, ...fresh];
+        setQueue(extended);
+        setQueueIndex(q.length);
+        await startTrackPlayback(fresh[0]);
+        return;
+      } else {
+        return;
+      }
+    }
+    setQueueIndex(nextIdx);
+    await startTrackPlayback(q[nextIdx]);
+  }, [startTrackPlayback]);
+
+  const prevTrack = useCallback(async () => {
+    const q = queueRef.current;
+    const idx = queueIndexRef.current;
+    if (q.length === 0) return;
+    if (audioEngine.getSnapshot().currentTimeMs > 3000) {
+      audioEngine.seek(0);
+      return;
+    }
+    const prevIdx = idx > 0 ? idx - 1 : repeatRef.current === 'all' ? q.length - 1 : 0;
+    setQueueIndex(prevIdx);
+    await startTrackPlayback(q[prevIdx]);
+  }, [startTrackPlayback]);
+
+  const togglePlay = useCallback(async () => {
+    if (audioEngine.getSnapshot().isPlaying) {
+      audioEngine.pause();
+    } else if (currentTrack) {
+      await audioEngine.play();
+    } else if (tracksRef.current.length > 0) {
+      await playQueue(tracksRef.current, 0);
+    }
+  }, [currentTrack, playQueue]);
+
+  const seek = useCallback((ms: number) => audioEngine.seek(ms), []);
+  const setVolume = useCallback((v: number) => audioEngine.setVolume(v), []);
+  const toggleMute = useCallback(() => audioEngine.toggleMute(), []);
+  const toggleShuffle = useCallback(() => setShuffle((s) => !s), []);
+  const cycleRepeat = useCallback(
+    () => setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off')),
+    [],
+  );
+
+  const importLocalFiles = useCallback(
+    async (fileList: FileList | File[]): Promise<number> => {
+      const files = Array.from(fileList).filter(
+        (f) => f.type.startsWith('audio/') || /\.(flac|mp3|wav|ogg|opus|m4a|aac|webm)$/i.test(f.name),
+      );
+      if (files.length === 0) return 0;
+
+      const imported: Track[] = [];
+      for (const file of files) {
+        const meta = await inspectAudioFile(file);
+        let durationMs = meta.durationMs;
+        if (!durationMs) {
+          durationMs = await new Promise<number>((resolve) => {
+            const probe = new Audio();
+            const url = URL.createObjectURL(file);
+            probe.onloadedmetadata = () => {
+              const d = Number.isFinite(probe.duration) ? Math.round(probe.duration * 1000) : 0;
+              URL.revokeObjectURL(url);
+              resolve(d);
+            };
+            probe.onerror = () => {
+              URL.revokeObjectURL(url);
+              resolve(0);
+            };
+            probe.src = url;
+          });
+        }
+        const id = `local:${crypto.randomUUID()}`;
+        const track: Track = {
+          id,
+          title: meta.title,
+          artist: meta.artist,
+          album: meta.album,
+          durationMs,
+          artworkUrl: meta.artworkDataUrl,
+          embeddedLyrics: meta.embeddedLyrics,
+          source: 'local',
+          fileName: file.name,
+          mimeType: file.type || 'audio/mpeg',
+          format: meta.format,
+          addedAt: Date.now(),
+          playCount: 0,
+          liked: false,
+        };
+        await storageDb.saveTrack(track, file);
+        imported.push(track);
+      }
+
+      setTracks((prev) => [...imported, ...prev]);
+      showToast(`Imported ${imported.length} local ${imported.length === 1 ? 'track' : 'tracks'}`);
+      return imported.length;
+    },
+    [showToast],
+  );
+
+  const loadDemoShowcase = useCallback(async () => {
+    const generated = generateDemoTracks();
+    for (const { track, blob } of generated) {
+      await storageDb.saveTrack(track, blob);
+    }
+    const all = await storageDb.getAllTracks();
+    setTracks(all);
+    showToast('Loaded 3 studio 24-bit 48 kHz demo tracks');
+  }, [showToast]);
+
+  const deleteTrack = useCallback(
+    async (trackId: string) => {
+      await storageDb.deleteTrack(trackId);
+      setTracks((prev) => prev.filter((t) => t.id !== trackId));
+      setPlaylists((prev) =>
+        prev.map((pl) => {
+          if (!pl.trackIds.includes(trackId)) return pl;
+          const updated = { ...pl, trackIds: pl.trackIds.filter((id) => id !== trackId), updatedAt: Date.now() };
+          void storageDb.savePlaylist(updated);
+          return updated;
+        }),
+      );
+      showToast('Removed track from library');
+    },
+    [showToast],
+  );
+
+  const toggleLike = useCallback(
+    async (trackId: string) => {
+      const target =
+        queueRef.current.find((t) => t.id === trackId) ?? tracksRef.current.find((t) => t.id === trackId);
+      const nextLiked = !target?.liked;
+      setTracks((prev) =>
+        prev.map((t) => {
+          if (t.id !== trackId) return t;
+          const updated = { ...t, liked: nextLiked, disliked: nextLiked ? false : t.disliked };
+          void storageDb.saveTrack(updated);
+          return updated;
+        }),
+      );
+      setQueue((prev) =>
+        prev.map((t) => (t.id === trackId ? { ...t, liked: nextLiked, disliked: nextLiked ? false : t.disliked } : t)),
+      );
+      if (target?.source === 'plugin' && pluginRuntime.supportsSongVotes(target.pluginId)) {
+        const ok = await pluginRuntime.setSongVote(target, nextLiked ? 'LIKE' : 'INDIFFERENT');
+        if (ok) showToast(nextLiked ? 'Added to Liked songs' : 'Removed from Liked songs');
+        else showToast('Could not sync like with provider');
+      }
+    },
+    [showToast],
+  );
+
+  const toggleDislike = useCallback(
+    async (trackId: string) => {
+      const target =
+        queueRef.current.find((t) => t.id === trackId) ?? tracksRef.current.find((t) => t.id === trackId);
+      if (!target) return;
+      const nextDisliked = !target.disliked;
+      setQueue((prev) =>
+        prev.map((t) =>
+          t.id === trackId ? { ...t, disliked: nextDisliked, liked: nextDisliked ? false : t.liked } : t,
+        ),
+      );
+      if (target.source === 'plugin' && pluginRuntime.supportsSongVotes(target.pluginId)) {
+        const ok = await pluginRuntime.setSongVote(target, nextDisliked ? 'DISLIKE' : 'INDIFFERENT');
+        if (ok) showToast(nextDisliked ? 'Disliked song' : 'Cleared dislike');
+        else showToast('Could not sync vote with provider');
+      }
+    },
+    [showToast],
+  );
+
+  const createPlaylist = useCallback(
+    async (name: string, description = ''): Promise<Playlist> => {
+      const playlist: Playlist = {
+        id: `pl:${crypto.randomUUID()}`,
+        name: name.trim() || 'Untitled Playlist',
+        description: description.trim() || undefined,
+        trackIds: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      await storageDb.savePlaylist(playlist);
+      setPlaylists((prev) => [playlist, ...prev]);
+      showToast(`Created playlist "${playlist.name}"`);
+      return playlist;
+    },
+    [showToast],
+  );
+
+  const addTrackToPlaylist = useCallback(
+    async (playlistId: string, trackId: string) => {
+      setPlaylists((prev) =>
+        prev.map((pl) => {
+          if (pl.id !== playlistId || pl.trackIds.includes(trackId)) return pl;
+          const updated = { ...pl, trackIds: [...pl.trackIds, trackId], updatedAt: Date.now() };
+          void storageDb.savePlaylist(updated);
+          return updated;
+        }),
+      );
+      showToast('Added track to playlist');
+    },
+    [showToast],
+  );
+
+  const removeTrackFromPlaylist = useCallback(async (playlistId: string, trackId: string) => {
+    setPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== playlistId) return pl;
+        const updated = { ...pl, trackIds: pl.trackIds.filter((id) => id !== trackId), updatedAt: Date.now() };
+        void storageDb.savePlaylist(updated);
+        return updated;
+      }),
+    );
+  }, []);
+
+  const deletePlaylist = useCallback(
+    async (playlistId: string) => {
+      await storageDb.deletePlaylist(playlistId);
+      setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      showToast('Deleted playlist');
+    },
+    [showToast],
+  );
+
+  const saveCustomLyrics = useCallback(
+    async (rawText: string) => {
+      if (!currentTrack) return;
+      const doc = parseLyrics(rawText, 'Custom Editor');
+      setLyrics(doc);
+      await storageDb.saveLyrics(currentTrack.id, doc);
+      showToast('Saved lyrics');
+    },
+    [currentTrack, showToast],
+  );
+
+  const importLyricsFile = useCallback(
+    async (file: File) => {
+      if (!currentTrack) {
+        showToast('Play a track first to attach lyrics');
+        return;
+      }
+      const text = await file.text();
+      const doc = parseLyrics(text, file.name);
+      setLyrics(doc);
+      await storageDb.saveLyrics(currentTrack.id, doc);
+      showToast(`Imported lyrics from ${file.name}`);
+    },
+    [currentTrack, showToast],
+  );
+
+  const refreshLyrics = useCallback(
+    async (forceOnline = true) => {
+      await loadLyricsForTrack(currentTrack, forceOnline);
+    },
+    [currentTrack, loadLyricsForTrack],
+  );
+
+  const installMfpBuffer = useCallback(
+    async (buffer: ArrayBuffer, meta?: { sourceUrl?: string; expectedSha256?: string }) => {
+      const record = await pluginRuntime.installFromBuffer(buffer, meta);
+      const frontends = pluginRuntime.getHomeFrontends();
+      setHomeFrontends(frontends);
+      showToast(`Installed ${record.manifest.name} v${record.manifest.version}`);
+      if (frontends.some((f) => f.pluginId === record.id)) {
+        await selectHomeFrontend(record.id);
+      }
+      return record;
+    },
+    [selectHomeFrontend, showToast],
+  );
+
+  const togglePluginEnabled = useCallback(
+    async (pluginId: string, enabled: boolean) => {
+      await pluginRuntime.setEnabled(pluginId, enabled);
+      const frontends = pluginRuntime.getHomeFrontends();
+      setHomeFrontends(frontends);
+      if (!enabled && homeSelectionRef.current === pluginId) {
+        await selectHomeFrontend('offline');
+      } else if (enabled && homeSelectionRef.current === pluginId) {
+        await refreshHomeShelves();
+      }
+    },
+    [refreshHomeShelves, selectHomeFrontend],
+  );
+
+  const uninstallPlugin = useCallback(
+    async (pluginId: string) => {
+      await pluginRuntime.uninstall(pluginId);
+      setHomeFrontends(pluginRuntime.getHomeFrontends());
+      showToast('Removed plugin');
+      if (homeSelectionRef.current === pluginId) {
+        await selectHomeFrontend('offline');
+      }
+    },
+    [selectHomeFrontend, showToast],
+  );
+
+  useEffect(() => {
+    const unsubAudio = audioEngine.subscribe((snap) => setEngineState(snap));
+    audioEngine.setOnEnded(() => {
+      void nextTrack();
+    });
+
+    const unsubPlugins = pluginRuntime.subscribe(() => {
+      setPlugins(pluginRuntime.getInstalled());
+      setPluginLogs(pluginRuntime.getLogs());
+      setHomeFrontends(pluginRuntime.getHomeFrontends());
+    });
+
+    pluginRuntime.setPlayerBridge({
+      getState: () => ({
+        currentTrack: queueRef.current[queueIndexRef.current] ?? null,
+        isPlaying: audioEngine.getSnapshot().isPlaying,
+        positionMs: audioEngine.getSnapshot().currentTimeMs,
+        durationMs: audioEngine.getSnapshot().durationMs,
+        queue: queueRef.current,
+      }),
+      command: async (cmd, value) => {
+        if (cmd === 'play') await audioEngine.play();
+        else if (cmd === 'pause') audioEngine.pause();
+        else if (cmd === 'toggle') await togglePlay();
+        else if (cmd === 'next') await nextTrack();
+        else if (cmd === 'previous') await prevTrack();
+        else if (cmd === 'stop') audioEngine.stop();
+        else if (cmd === 'seek' && typeof value === 'number') audioEngine.seek(value);
+        else if (cmd === 'volume' && typeof value === 'number') audioEngine.setVolume(value);
+      },
+      playTracks: async (list, startIndex = 0) => {
+        await playQueue(list, startIndex);
+      },
+      addToQueue: async (list) => {
+        addToQueue(list);
+      },
+      lookupTrack: (id) => tracksRef.current.find((t) => t.id === id || t.providerTrackId === id) ?? null,
+    });
+
+    void (async () => {
+      const [storedTracks, storedPlaylists] = await Promise.all([
+        storageDb.getAllTracks(),
+        storageDb.getAllPlaylists(),
+      ]);
+      setTracks(storedTracks);
+      setPlaylists(storedPlaylists);
+      const played = storedTracks
+        .filter((t) => t.lastPlayedAt)
+        .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0))
+        .map((t) => ({ track: t, playedAt: t.lastPlayedAt! }));
+      setHistory(played);
+      await pluginRuntime.hydrateFromStorage();
+      setPlugins(pluginRuntime.getInstalled());
+      setPluginLogs(pluginRuntime.getLogs());
+      const frontends = pluginRuntime.getHomeFrontends();
+      setHomeFrontends(frontends);
+      const savedSel = homeSelectionRef.current;
+      if (savedSel !== 'offline' && frontends.some((f) => f.pluginId === savedSel)) {
+        void loadHomeForSelection(savedSel, null);
+        void loadLibraryForSelection(savedSel, null, false);
+      } else if (savedSel !== 'offline') {
+        setHomeSelectionState('offline');
+        homeSelectionRef.current = 'offline';
+      }
+    })();
+
+    return () => {
+      unsubAudio();
+      unsubPlugins();
+    };
+  }, [addToQueue, nextTrack, playQueue, prevTrack, refreshHomeShelves, togglePlay]);
+
+  useEffect(() => {
+    audioEngine.updateMediaSession(currentTrack, {
+      play: () => void audioEngine.play(),
+      pause: () => audioEngine.pause(),
+      next: () => void nextTrack(),
+      prev: () => void prevTrack(),
+      seek: (ms) => audioEngine.seek(ms),
+    });
+  }, [currentTrack, nextTrack, prevTrack]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape') {
+        if (loginPluginId) setLoginPluginId(null);
+        else if (settingsOpen) setSettingsOpen(false);
+        else if (nowPlayingOpen) setNowPlayingOpen(false);
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        void togglePlay();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        audioEngine.seek(audioEngine.getSnapshot().currentTimeMs + 5000);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        audioEngine.seek(Math.max(0, audioEngine.getSnapshot().currentTimeMs - 5000));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        audioEngine.setVolume(audioEngine.getSnapshot().volume + 0.08);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        audioEngine.setVolume(audioEngine.getSnapshot().volume - 0.08);
+      } else if (e.key.toLowerCase() === 'm') {
+        audioEngine.toggleMute();
+      } else if (e.key.toLowerCase() === 's') {
+        setShuffle((s) => !s);
+      } else if (e.key.toLowerCase() === 'r') {
+        setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [loginPluginId, nowPlayingOpen, settingsOpen, togglePlay]);
+
+  const value: PlayerContextValue = {
+    activeTab,
+    setActiveTab,
+    drawerTab,
+    setDrawerTab,
+    nowPlayingOpen,
+    nowPlayingOriginRect,
+    setNowPlayingOpen,
+    openNowPlayingFromRect,
+    settingsOpen,
+    setSettingsOpen,
+    loginPluginId,
+    openPluginLogin,
+    closePluginLogin,
+    collectionView,
+    collectionLoading,
+    collectionError,
+    openCollection,
+    closeCollection,
+    globalSearchQuery,
+    setGlobalSearchQuery,
+    tracks,
+    playlists,
+    history,
+    importLocalFiles,
+    loadDemoShowcase,
+    deleteTrack,
+    toggleLike,
+    toggleDislike,
+    canVoteTrack,
+    createPlaylist,
+    addTrackToPlaylist,
+    removeTrackFromPlaylist,
+    deletePlaylist,
+    queue,
+    queueIndex,
+    currentTrack,
+    engineState,
+    shuffle,
+    repeat,
+    audioQuality,
+    proxyRemoteAudio,
+    setAudioQuality,
+    setProxyRemoteAudio,
+    playTrack,
+    playQueue,
+    addToQueue,
+    removeFromQueue,
+    clearQueue,
+    togglePlay,
+    nextTrack,
+    prevTrack,
+    seek,
+    setVolume,
+    toggleMute,
+    toggleShuffle,
+    cycleRepeat,
+    autoplay,
+    setAutoplay,
+    canStartRadio,
+    radioContinuation,
+    radioLoading,
+    startRadio,
+    loadMoreRadio,
+    hasVideoCanvasService,
+    videoCanvas,
+    canvasEnabled,
+    setCanvasEnabled,
+    hasVideoService,
+    videoMode,
+    setVideoMode,
+    playbackVideo,
+    playbackVideoLoading,
+    videoMaxHeight,
+    setVideoMaxHeight,
+    retryPlaybackVideo,
+    setPlaybackRate,
+    eqEnabled,
+    eqPresetId,
+    eqGains,
+    setEqEnabled,
+    applyEqPreset,
+    setEqBandGain,
+    lyrics,
+    lyricsCandidates,
+    lyricsLoading,
+    selectLyricsSource,
+    refreshLyrics,
+    saveCustomLyrics,
+    importLyricsFile,
+    theme,
+    setTheme,
+    pureBlack,
+    setPureBlack,
+    playerBgStyle,
+    setPlayerBgStyle,
+    plugins,
+    pluginLogs,
+    homeFrontends,
+    homeSelection,
+    selectHomeFrontend,
+    homeShelves,
+    homeContinuation,
+    homeLoading,
+    homeError,
+    refreshHomeShelves,
+    loadMoreHomeShelves,
+    pluginLibraryItems,
+    pluginLibraryContinuation,
+    pluginLibraryLoading,
+    pluginLibraryError,
+    refreshPluginLibrary,
+    loadMorePluginLibrary,
+    installMfpBuffer,
+    togglePluginEnabled,
+    uninstallPlugin,
+    toast,
+    showToast,
+  };
+
+  return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;
+}
+
+export function usePlayer() {
+  const ctx = useContext(PlayerContext);
+  if (!ctx) throw new Error('usePlayer must be used within PlayerProvider');
+  return ctx;
+}

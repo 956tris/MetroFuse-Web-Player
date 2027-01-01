@@ -1,0 +1,38 @@
+{
+  "name": "metrofuse-web-player",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "package:login-companion": "node scripts/package-login-companion.mjs",
+    "predev": "npm run package:login-companion",
+    "prebuild": "npm run package:login-companion",
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "cf-types": "wrangler types",
+    "deploy:worker": "npm run build && wrangler deploy",
+    "deploy:pages": "npm run build && wrangler pages deploy ../dist --cwd pages --project-name metrofuse-player --branch main",
+    "deploy": "npm run build && wrangler deploy && wrangler pages deploy ../dist --cwd pages --project-name metrofuse-player --branch main"
+  },
+  "dependencies": {
+    "@kawarp/core": "1.1.1",
+    "@uimaxbai/am-lyrics": "1.8.8",
+    "bgutils-js": "^4.0.3",
+    "fflate": "^0.8.2",
+    "hls.js": "^1.5.18",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.1",
+    "vitest": "^2.1.8"
+  }
+}

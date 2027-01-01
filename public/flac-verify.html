@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>MetroFuse FLAC Verification</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: radial-gradient(circle at top, #1f1a2e 0%, #0d0d12 58%, #070709 100%);
+        color: #f4f4f8;
+        padding: 24px;
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        background: rgba(24, 24, 32, 0.92);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 20px;
+        padding: 28px 24px;
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+        text-align: center;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0 0 20px;
+        font-size: 13.5px;
+        line-height: 1.5;
+        color: rgba(244, 244, 248, 0.72);
+      }
+      .widget {
+        min-height: 68px;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+      }
+      .status {
+        margin-top: 16px;
+        font-size: 13px;
+        color: rgba(244, 244, 248, 0.78);
+        min-height: 20px;
+      }
+      .status.ok { color: #5eead4; font-weight: 600; }
+      .status.err { color: #fca5a5; }
+      button {
+        margin-top: 14px;
+        display: none;
+        border: 0;
+        border-radius: 999px;
+        padding: 10px 18px;
+        font-size: 13px;
+        font-weight: 600;
+        background: #f4f4f8;
+        color: #111118;
+        cursor: pointer;
+      }
+    </style>
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Verify for Lossless FLAC</h1>
+      <p>Complete the quick check below to authorize MetroFuse FLAC playback for 4 hours.</p>
+      <div id="turnstile-widget" class="widget"></div>
+      <div id="status" class="status">Loading verification…</div>
+      <button id="retry-btn" type="button">Try again</button>
+    </main>
+    <script>
+      (function () {
+        var params = new URLSearchParams(location.search);
+        var DEFAULT_RELAY = 'https://metrofuse-flac-extension.amax69420lol.workers.dev';
+        var DEFAULT_SITEKEY = '0x4AAAAAAHLs_B6ZdKMPUmHo';
+        var ACTION = 'flac_session';
+        var COOKIE_NAME = 'mf_flac_session';
+        var STORAGE_PREFIX = 'metrofuse_flac_turnstile_v1:';
+
+        function safeRelay(raw) {
+          if (!raw) return DEFAULT_RELAY;
+          try {
+            var u = new URL(raw);
+            var local = u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+            if (u.protocol === 'https:' || local) return u.origin;
+          } catch (e) {}
+          return DEFAULT_RELAY;
+        }
+
+        var relayOrigin = safeRelay(params.get('relay'));
+        var siteKey = (params.get('siteKey') || '').trim() || DEFAULT_SITEKEY;
+        var statusEl = document.getElementById('status');
+        var retryBtn = document.getElementById('retry-btn');
+        var widgetId = null;
+
+        function setStatus(text, cls) {
+          statusEl.textContent = text;
+          statusEl.className = 'status' + (cls ? ' ' + cls : '');
+        }
+
+        function saveSession(token, expiresAt) {
+          var maxAge = Math.max(60, Math.floor((expiresAt - Date.now()) / 1000));
+          var secure = location.protocol === 'https:' ? '; Secure' : '';
+          document.cookie = COOKIE_NAME + '=' + encodeURIComponent(token) +
+            '; Path=/; Max-Age=' + maxAge + '; SameSite=Lax' + secure;
+          try {
+            localStorage.setItem(
+              STORAGE_PREFIX + relayOrigin,
+              JSON.stringify({ token: token, expiresAt: expiresAt })
+            );
+          } catch (e) {}
+        }
+
+        function showRetry() {
+          retryBtn.style.display = 'inline-block';
+        }
+
+        retryBtn.addEventListener('click', function () {
+          retryBtn.style.display = 'none';
+          setStatus('Loading verification…', '');
+          if (window.turnstile && widgetId !== null) {
+            window.turnstile.reset(widgetId);
+          } else {
+            mount();
+          }
+        });
+
+        async function exchange(turnstileToken) {
+          setStatus('Completing verification…', '');
+          try {
+            var res = await fetch(relayOrigin + '/v4/web/session', {
+              method: 'POST',
+              mode: 'cors',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ token: turnstileToken, action: ACTION })
+            });
+            if (!res.ok) {
+              throw new Error('Verification rejected (' + res.status + ')');
+            }
+            var data = await res.json();
+            if (!data || !data.sessionToken || !isFinite(Number(data.expiresAt))) {
+              throw new Error('Invalid session response');
+            }
+            saveSession(String(data.sessionToken), Number(data.expiresAt));
+            setStatus('Verified! You can return to MetroFuse.', 'ok');
+          } catch (err) {
+            setStatus((err && err.message) || 'Verification failed.', 'err');
+            showRetry();
+          }
+        }
+
+        function mount() {
+          if (!window.turnstile) {
+            setTimeout(mount, 120);
+            return;
+          }
+          if (widgetId !== null) return;
+          setStatus('Complete the check above.', '');
+          widgetId = window.turnstile.render('#turnstile-widget', {
+            sitekey: siteKey,
+            action: ACTION,
+            theme: 'dark',
+            callback: function (token) { exchange(token); },
+            'error-callback': function () {
+              setStatus('Verification failed. Please try again.', 'err');
+              showRetry();
+            },
+            'expired-callback': function () {
+              setStatus('Verification expired. Please try again.', 'err');
+              showRetry();
+            }
+          });
+        }
+
+        mount();
+      })();
+    </script>
+  </body>
+</html>

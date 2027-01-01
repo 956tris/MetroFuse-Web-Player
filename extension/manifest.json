@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "MetroFuse Login Companion",
+  "version": "1.0.0",
+  "description": "Generic 1-click browser sign-in bridge for MetroFuse Web. Opens any plugin's real login page in your browser and hands back the session automatically.",
+  "permissions": ["cookies", "tabs"],
+  "host_permissions": ["https://*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "MetroFuse Login Companion",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://metrofuse-player.pages.dev/*",
+        "https://*.metrofuse-player.pages.dev/*",
+        "http://localhost:*/*",
+        "http://127.0.0.1:*/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
