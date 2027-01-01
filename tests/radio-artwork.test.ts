@@ -76,7 +76,7 @@ describe('animated Apple Music artwork', () => {
     vi.stubGlobal('navigator', { language: 'en-US' });
     const requests: URL[] = [];
     vi.stubGlobal('fetch', async (_path: string, init: RequestInit) => {
-      const url = new URL(JSON.parse(String(init.body)).url);
+      const url = new URL(init.body ? JSON.parse(String(init.body)).url : _path);
       requests.push(url);
       let results: object[] = [];
       if (url.searchParams.get('entity') === 'musicArtist') results = [{ artistName: 'Ken Carson', artistId: 1434801023 }];
@@ -85,15 +85,64 @@ describe('animated Apple Music artwork', () => {
         { ...correct, trackTimeMillis: 76_000, collectionViewUrl: 'https://music.apple.com/us/album/998' },
         correct,
       ];
-      const body = url.pathname === '/us/album/6805723370'
-        ? '{"motionDetailSquare":{"video":"' + base.href + '"}}'
-        : JSON.stringify({ results });
-      return Response.json({ status: 200, body });
+      if (init.body) {
+        return Response.json({ status: 200, body: '{"motionDetailSquare":{"video":"' + base.href + '"}}' });
+      }
+      return Response.json({ results });
     });
 
     expect(await resolveAppleCover(track, new AbortController().signal)).toMatchObject({ motionUrl: base.href });
     expect(requests.map((url) => url.pathname)).toEqual(['/search', '/search', '/lookup', '/us/album/6805723370']);
     expect(requests[0].searchParams.get('term')).toBe('9 bitches Ken Carson');
+  });
+
+  it('searches Apple directly and reuses one album page across tracks and simultaneous lookups', async () => {
+    const track: Track = {
+      id: 'fixture-drake', title: 'Not You Too', artist: 'Drake, Chris Brown', album: 'Dark Lane Demo Tapes',
+      durationMs: 269_680, source: 'plugin', addedAt: 0, extras: { explicit: 'true' },
+    };
+    vi.stubGlobal('navigator', { language: 'en-US' });
+    const request = vi.fn(async (path: string, init: RequestInit) => {
+      if (path === '/api/proxy') {
+        expect(JSON.parse(String(init.body)).url).toBe('https://music.apple.com/us/album/1511049637');
+        return Response.json({ status: 200, body: '{"motionDetailSquare":{"video":"' + base.href + '"}}' });
+      }
+      const url = new URL(path);
+      expect(url.origin).toBe('https://itunes.apple.com');
+      expect(url.searchParams.get('entity')).toBe('album');
+      return Response.json({ results: [{
+        artistName: 'Drake', collectionName: 'Dark Lane Demo Tapes', collectionExplicitness: 'cleaned',
+        collectionViewUrl: 'https://music.apple.com/us/album/dark-lane-demo-tapes/1511049637',
+      }] });
+    });
+    vi.stubGlobal('fetch', request);
+    const { signal } = new AbortController();
+    const covers = await Promise.all([resolveAppleCover(track, signal), resolveAppleCover(track, signal)]);
+    expect(covers).toEqual([{ motionUrl: base.href }, { motionUrl: base.href }]);
+    expect(await resolveAppleCover({ ...track, title: 'Time Flies', artist: 'Drake' }, signal)).toEqual(covers[0]);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('matches the featured artist in Apple’s track title when album metadata is absent', async () => {
+    const track: Track = {
+      id: 'fixture-feat', title: 'Not You Too', artist: 'Drake, Chris Brown', album: '',
+      durationMs: 269_680, source: 'plugin', addedAt: 0,
+    };
+    vi.stubGlobal('navigator', { language: 'en-GB' });
+    const request = vi.fn(async (path: string, init: RequestInit) => {
+      if (path === '/api/proxy') {
+        expect(JSON.parse(String(init.body)).url).toBe('https://music.apple.com/gb/album/1511049637');
+        return Response.json({ status: 200, body: '{"motionDetailSquare":{"video":"' + base.href + '"}}' });
+      }
+      expect(new URL(path).searchParams.get('term')).toBe('Not You Too Drake');
+      return Response.json({ results: [{
+        trackName: 'Not You Too (feat. Chris Brown)', artistName: 'Drake', trackTimeMillis: 269_680,
+        collectionViewUrl: 'https://music.apple.com/gb/album/not-you-too/1511049637?i=1511049656',
+      }] });
+    });
+    vi.stubGlobal('fetch', request);
+    expect(await resolveAppleCover(track, new AbortController().signal)).toEqual({ motionUrl: base.href });
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('uses the signed GIF preview published by tmpfiles', () => {

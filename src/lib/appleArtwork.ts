@@ -17,6 +17,9 @@ export interface AppleAlbumArtwork {
 }
 
 const cache = new Map<string, { artwork: AppleAlbumArtwork | null; expires: number }>();
+const catalogRequests = new Map<string, { result: Promise<AppleCatalogEntry[]>; expires: number }>();
+const albumRequests = new Map<string, { result: Promise<string | null>; expires: number }>();
+let catalogRetryAt = 0;
 
 function normalize(value = '') {
   return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -29,17 +32,55 @@ function splitArtistCredits(value: string) {
     .filter(Boolean);
 }
 
-function sameCredits(target: string[], artistName = '') {
-  const actual = splitArtistCredits(artistName).map(normalize);
+function sameCredits(target: string[], actual: string[]) {
   return target.length === actual.length && target.every((credit) => actual.includes(credit));
 }
 
+function cachedRequest<T>(
+  requests: Map<string, { result: Promise<T>; expires: number }>,
+  url: string,
+  ttl: number,
+  fetchResult: () => Promise<T>,
+) {
+  const saved = requests.get(url);
+  if (saved && saved.expires > Date.now()) return saved.result;
+  if (requests.size >= 64) requests.delete(requests.keys().next().value!);
+  const result = fetchResult().catch((error) => {
+    if (requests.get(url)?.result === result) requests.delete(url);
+    throw error;
+  });
+  requests.set(url, { result, expires: Date.now() + ttl });
+  return result;
+}
+
 async function readCatalog(endpoint: 'search' | 'lookup', params: Record<string, string>, country: string | undefined, signal: AbortSignal) {
+  signal.throwIfAborted();
   const query = new URLSearchParams(params);
   if (country) query.set('country', country);
-  const response = await readPublicText(new URL('https://itunes.apple.com/' + endpoint + '?' + query), signal);
-  const data = JSON.parse(response) as { results?: AppleCatalogEntry[] };
-  return data.results ?? [];
+  const url = 'https://itunes.apple.com/' + endpoint + '?' + query;
+  const entries = await cachedRequest(catalogRequests, url, 10 * 60_000, async () => {
+    if (catalogRetryAt > Date.now()) throw new Error('Apple catalog is rate limited');
+    const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(6500) });
+    if (response.status === 429) {
+      const retryAfter = response.headers.get('Retry-After');
+      const seconds = Number(retryAfter);
+      const delay = seconds > 0 ? seconds * 1000 : Date.parse(retryAfter ?? '') - Date.now();
+      catalogRetryAt = Date.now() + (delay > 0 ? delay : 60_000);
+    }
+    if (!response.ok) throw new Error('Apple catalog lookup failed');
+    const data = await response.json() as { results?: AppleCatalogEntry[] };
+    return data.results ?? [];
+  });
+  signal.throwIfAborted();
+  return entries;
+}
+
+function splitTitleCredits(value = '') {
+  const featured = /\s*[([]\s*(?:feat(?:uring)?|ft)\.?\s+([^)[\]]+)[)\]]\s*$/i.exec(value);
+  return {
+    title: (featured ? value.slice(0, featured.index) : value).trim(),
+    credits: featured ? splitArtistCredits(featured[1]).map(normalize) : [],
+  };
 }
 
 export function appleArtworkUrl(value: string, base?: string): URL {
@@ -64,17 +105,17 @@ export function readAppleCover(html: string): string | null {
   }
 }
 
-async function readPublicText(url: URL, signal: AbortSignal): Promise<string> {
+async function readAlbumMotion(url: string): Promise<string | null> {
   const response = await fetch('/api/proxy', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url: url.href, followRedirects: true, maxBytes: 4 * 1024 * 1024 }),
-    signal,
+    body: JSON.stringify({ url, followRedirects: true, maxBytes: 4 * 1024 * 1024 }),
+    signal: AbortSignal.timeout(6500),
   });
   if (!response.ok) throw new Error('Apple Music artwork lookup failed');
   const result = await response.json();
   if (result.status !== 200 || typeof result.body !== 'string') throw new Error('Apple Music artwork lookup failed');
-  return result.body;
+  return readAppleCover(result.body);
 }
 
 export async function resolveAppleCover(track: Track, signal: AbortSignal): Promise<AppleAlbumArtwork | null> {
@@ -88,24 +129,29 @@ export async function resolveAppleCover(track: Track, signal: AbortSignal): Prom
   if (!leadArtist || !credits.length || !normalize(title)) return null;
   const locale = new Intl.Locale(navigator.language).maximize();
   const country = locale.region?.toLowerCase();
-  const key = JSON.stringify([country, album, title, credits, explicit]);
-  const albumKey = album ? JSON.stringify([country, album, credits, explicit]) : key;
+  const target = splitTitleCredits(title);
+  const trackCredits = [...new Set([...credits, ...target.credits])];
+  const key = JSON.stringify([country, normalize(album), normalize(target.title), trackCredits, explicit]);
+  const albumKey = album ? JSON.stringify([country, normalize(album), credits[0], explicit]) : key;
   const saved = cache.get(albumKey) ?? cache.get(key);
   if (saved && Date.now() < saved.expires) return saved.artwork;
 
   const candidates = new Map<string, { imageUrl?: string; score: number }>();
-  const targetTitle = normalize(title);
   const targetAlbum = normalize(album);
-  const albumMatches = (song: AppleCatalogEntry) => Boolean(targetAlbum) && normalize(song.collectionName) === targetAlbum;
   function collect(entries: AppleCatalogEntry[]) {
     for (const song of entries) {
-      const matchingTrack = normalize(song.trackName) === targetTitle;
-      const matchingAlbum = albumMatches(song);
+      const trackName = splitTitleCredits(song.trackName);
+      const artistName = song.artistName ?? '';
+      const songCredits = [...new Set([...splitArtistCredits(artistName).map(normalize), ...trackName.credits])];
+      const sameLead = songCredits[0] === credits[0];
+      const matchingAlbum = Boolean(targetAlbum) && normalize(song.collectionName) === targetAlbum && sameLead;
       const durationMatches = !track.durationMs || !song.trackTimeMillis ||
         Math.abs(track.durationMs - song.trackTimeMillis) < 8000;
-      if (!sameCredits(credits, song.artistName) || (!matchingAlbum && !(matchingTrack && durationMatches))) continue;
-      if (explicit != null && song.collectionExplicitness &&
-          (song.collectionExplicitness === 'explicit') !== (explicit === 'true')) continue;
+      // Some providers list featured artists only in the title or omit them on the lead artist's track.
+      const matchingCredits = sameCredits(trackCredits, songCredits) ||
+        (sameLead && (trackCredits.length === 1 || songCredits.length === 1));
+      const matchingTrack = normalize(trackName.title) === normalize(target.title) && durationMatches && matchingCredits;
+      if (!matchingAlbum && !matchingTrack) continue;
       if (!song.collectionViewUrl) continue;
       const url = new URL(song.collectionViewUrl);
       const match = /^\/([a-z]{2})\/album\/(?:[^/]+\/)?(\d+)$/i.exec(url.pathname);
@@ -114,34 +160,37 @@ export async function resolveAppleCover(track: Track, signal: AbortSignal): Prom
         ? song.artworkUrl100.replace(/\/\d+x\d+bb\./i, '/600x600bb.')
         : undefined;
       const candidate = url.origin + '/' + match[1] + '/album/' + match[2];
-      const score = Number(matchingAlbum) * 2 + Number(matchingTrack);
+      const preferredEdition = explicit != null && song.collectionExplicitness &&
+        (song.collectionExplicitness === 'explicit') === (explicit === 'true');
+      const score = Number(matchingAlbum) * 4 + Number(matchingTrack) * 2 + Number(Boolean(preferredEdition));
       if ((candidates.get(candidate)?.score ?? 0) < score) candidates.set(candidate, { imageUrl, score });
     }
   }
 
-  const terms = album && targetAlbum !== targetTitle ? [album, title] : [title];
-  for (const term of terms) {
-    collect(await readCatalog('search', { term: term + ' ' + leadArtist, entity: 'song', limit: '40' }, country, signal));
-    if (candidates.size) break;
+  if (targetAlbum) {
+    collect(await readCatalog('search', { term: album + ' ' + leadArtist, entity: 'album', limit: '15' }, country, signal));
+  }
+  if (!candidates.size) {
+    collect(await readCatalog('search', { term: target.title + ' ' + leadArtist, entity: 'song', limit: '25' }, country, signal));
   }
   if (!candidates.size) {
     // Apple's search index can miss tracks that are already in the artist's catalog.
-    const catalogArtists = await readCatalog('search', { term: leadArtist, entity: 'musicArtist', limit: '12' }, country, signal);
-    const ids = [...new Set(catalogArtists.filter((artist) => normalize(artist.artistName) === credits[0])
-      .map((artist) => artist.artistId).filter((id) => Number.isSafeInteger(id)))].slice(0, 3);
-    for (const id of ids) {
-      collect(await readCatalog('lookup', { id: String(id), entity: 'song', limit: '200' }, country, signal));
-      if (candidates.size) break;
-    }
+    const artists = await readCatalog('search', { term: leadArtist, entity: 'musicArtist', limit: '12' }, country, signal);
+    const artist = artists.find((entry) => normalize(entry.artistName) === credits[0] && Number.isSafeInteger(entry.artistId));
+    if (artist) collect(await readCatalog('lookup', {
+      id: String(artist.artistId), entity: targetAlbum ? 'album' : 'song', limit: targetAlbum ? '32' : '200',
+    }, country, signal));
   }
   let artwork: AppleAlbumArtwork | null = null;
   let matchedAlbum = false;
   const ranked = [...candidates].sort(([, a], [, b]) => b.score - a.score).slice(0, 3);
   for (const [candidate, { imageUrl, score }] of ranked) {
-    const motionUrl = readAppleCover(await readPublicText(new URL(candidate), signal));
+    signal.throwIfAborted();
+    const motionUrl = await cachedRequest(albumRequests, candidate, 30 * 60_000, () => readAlbumMotion(candidate));
+    signal.throwIfAborted();
     if (!artwork || motionUrl) artwork = { motionUrl, imageUrl };
     if (motionUrl) {
-      matchedAlbum = score >= 2;
+      matchedAlbum = score >= 4;
       break;
     }
   }
