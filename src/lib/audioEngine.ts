@@ -280,36 +280,90 @@ export class MetroFuseAudioEngine {
     const targetSec = Math.max(0, this.getPreciseTimeSec() || resumeSec);
     this.audio.src = effectiveUrl;
     this.audio.playbackRate = prevRate;
+    const rollback = async () => {
+      this.audio.src = prevSrc;
+      this.audio.load();
+      await new Promise<void>((res) => {
+        const t = window.setTimeout(res, 4000);
+        const done = () => {
+          clearTimeout(t);
+          this.audio.removeEventListener('loadedmetadata', done);
+          this.audio.removeEventListener('error', done);
+          res();
+        };
+        this.audio.addEventListener('loadedmetadata', done, { once: true });
+        this.audio.addEventListener('error', done, { once: true });
+      });
+      if (Number.isFinite(this.audio.duration)) {
+        this.audio.currentTime = Math.min(Math.max(0, this.getPreciseTimeSec() || targetSec), Math.max(0, this.audio.duration - 0.5));
+      } else {
+        this.audio.currentTime = Math.max(0, targetSec);
+      }
+      if (wasPlaying) await this.audio.play().catch(() => {});
+    };
+
     try {
       await new Promise<void>((resolve, reject) => {
-        const timer = window.setTimeout(() => reject(new Error('swap timeout')), 5000);
-        const onMeta = () => {
+        const timer = window.setTimeout(() => reject(new Error('swap timeout')), 12000);
+        let seeked = false;
+        const cleanup = () => {
           clearTimeout(timer);
+          this.audio.removeEventListener('loadedmetadata', onMeta);
+          this.audio.removeEventListener('canplay', onCanPlay);
           this.audio.removeEventListener('error', onErr);
+        };
+        const onMeta = () => {
+          if (seeked) return;
+          seeked = true;
           if (Number.isFinite(this.audio.duration)) {
             this.audio.currentTime = Math.min(targetSec, Math.max(0, this.audio.duration - 0.5));
           } else {
             this.audio.currentTime = targetSec;
           }
+        };
+        const onCanPlay = () => {
+          cleanup();
           resolve();
         };
         const onErr = () => {
-          clearTimeout(timer);
-          this.audio.removeEventListener('loadedmetadata', onMeta);
+          cleanup();
           reject(new Error('swap failed'));
         };
         this.audio.addEventListener('loadedmetadata', onMeta, { once: true });
+        this.audio.addEventListener('canplay', onCanPlay, { once: true });
         this.audio.addEventListener('error', onErr, { once: true });
         this.audio.load();
       });
-      if (wasPlaying) await this.audio.play();
+      if (wasPlaying) {
+        await this.audio.play();
+        // Watchdog: if the new FLAC stream freezes without advancing, roll back to the previous fast stream.
+        const startPos = this.audio.currentTime;
+        const alive = await new Promise<boolean>((resolve) => {
+          const onTime = () => {
+            if (this.audio.currentTime > startPos + 0.05) {
+              cleanup();
+              resolve(true);
+            }
+          };
+          const cleanup = () => {
+            clearTimeout(timer);
+            this.audio.removeEventListener('timeupdate', onTime);
+          };
+          const timer = window.setTimeout(() => {
+            cleanup();
+            resolve(this.audio.paused || this.audio.currentTime > startPos + 0.05);
+          }, 5000);
+          this.audio.addEventListener('timeupdate', onTime);
+        });
+        if (!alive) {
+          await rollback();
+          return false;
+        }
+      }
       return true;
     } catch {
-      // Roll back cleanly to the previous fast stream so playback never dies.
-      this.audio.src = prevSrc;
-      this.audio.load();
-      this.audio.currentTime = Math.max(0, targetSec);
-      if (wasPlaying) await this.audio.play().catch(() => {});
+      // Roll back cleanly to the previous fast stream so playback never freezes.
+      await rollback();
       return false;
     }
   }

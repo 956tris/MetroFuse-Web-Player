@@ -808,7 +808,18 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         resolvedPluginId?: string,
       ): AudioFormatInfo => {
         const exactCodec = detectExactCodec(stream.codec, stream.mimeType, stream.locator);
-        const bitrateKbps = stream.bitrate ? (stream.bitrate > 10_000 ? stream.bitrate / 1000 : stream.bitrate) : undefined;
+        const durationSec =
+          (stream.durationSeconds && stream.durationSeconds > 0 ? stream.durationSeconds : 0) ||
+          (track.durationMs && track.durationMs > 0 ? track.durationMs / 1000 : 0);
+        const computedBitrateKbps =
+          stream.contentLength && stream.contentLength > 0 && durationSec > 0
+            ? Math.round((stream.contentLength * 8) / durationSec / 1000)
+            : undefined;
+        const bitrateKbps = stream.bitrate
+          ? stream.bitrate > 10_000
+            ? Math.round(stream.bitrate / 1000)
+            : Math.round(stream.bitrate)
+          : computedBitrateKbps;
         const bitDepthVal =
           stream.bitDepth ?? (stream.attributes?.bitDepth ? Number(stream.attributes.bitDepth) || undefined : undefined);
         const sourcePluginName = resolvedPluginId
