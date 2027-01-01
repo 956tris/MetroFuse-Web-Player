@@ -6,6 +6,7 @@ import {
   HardDrive,
   Info,
   Keyboard,
+  Radio,
   Palette,
   Sliders,
   Sparkles,
@@ -17,7 +18,7 @@ import type { AudioQualityPreset, ThemeMode } from '../types/models';
 import { AudioPriorityLadder } from './AudioPriorityLadder';
 import { EqualizerPanel } from './EqualizerPanel';
 
-type SettingsSection = 'appearance' | 'player' | 'local' | 'shortcuts' | 'about';
+type SettingsSection = 'appearance' | 'player' | 'discord' | 'local' | 'shortcuts' | 'about';
 
 const THEME_SEEDS: Array<{ id: ThemeMode; label: string; desc: string; swatch: string }> = [
   { id: 'lavender', label: 'Lavender (Desktop Default)', desc: 'Signature MetroFuse Desktop seed', swatch: '#d0bcff' },
@@ -53,6 +54,14 @@ export function SettingsOverlay() {
     setAudioQuality,
     proxyRemoteAudio,
     setProxyRemoteAudio,
+    appleCovers,
+    setAppleCovers,
+    discordAvailable,
+    discordConnected,
+    disconnectDiscord,
+    discordStatus,
+    discordAnimatedCovers,
+    setDiscordAnimatedCovers,
     tracks,
     plugins,
     importLocalFiles,
@@ -90,6 +99,9 @@ export function SettingsOverlay() {
           <button className={`settings-nav-btn ${section === 'player' ? 'active' : ''}`} onClick={() => setSection('player')}>
             <Sliders size={17} /> Player & Audio
           </button>
+          <button className={`settings-nav-btn ${section === 'discord' ? 'active' : ''}`} onClick={() => setSection('discord')}>
+            <Radio size={17} /> Discord
+          </button>
           <button className={`settings-nav-btn ${section === 'local' ? 'active' : ''}`} onClick={() => setSection('local')}>
             <HardDrive size={17} /> Local music & Storage
           </button>
@@ -105,6 +117,11 @@ export function SettingsOverlay() {
           {section === 'appearance' && (
             <>
               <h2 style={{ margin: 0, fontSize: '1.2rem' }}>Appearance</h2>
+
+              <label className="surface-card">
+                <input type="checkbox" checked={appleCovers} onChange={(event) => setAppleCovers(event.target.checked)} />
+                {' '}Apple Music animated covers in Now Playing
+              </label>
 
               <div className="surface-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <div>
@@ -206,6 +223,28 @@ export function SettingsOverlay() {
               <AudioPriorityLadder compact />
 
               <EqualizerPanel />
+            </>
+          )}
+
+          {section === 'discord' && (
+            <>
+              <h2 style={{ margin: 0, fontSize: '1.2rem' }}>Discord Rich Presence</h2>
+              <div className="surface-card">
+                <p>Share the track, artist, album art, and playback progress on your Discord profile.</p>
+                {discordConnected ? (
+                  <button className="btn btn-tonal" onClick={() => void disconnectDiscord()}>Disconnect Discord</button>
+                ) : (
+                  <form action="/api/discord/connect" method="post">
+                    <button className="btn btn-tonal" type="submit" disabled={!discordAvailable}>Connect Discord</button>
+                  </form>
+                )}
+                <p role="status">{discordStatus}</p>
+              </div>
+              <label className="surface-card">
+                <input type="checkbox" checked={discordAnimatedCovers}
+                  onChange={(event) => setDiscordAnimatedCovers(event.target.checked)} /> Animated covers on Discord
+                <p>Converts Apple Music covers to GIF using FFmpeg in your browser. This may use more battery. GIFs are publicly hosted on tmpfiles.org for about an hour.</p>
+              </label>
             </>
           )}
 

@@ -5,7 +5,7 @@ import { applyTheme } from '../lib/colorTheme';
 import { generateDemoTracks } from '../lib/demoTracks';
 import { fetchAllMetroFuseLyrics, parseLyrics } from '../lib/lyricsEngine';
 import { pluginRuntime } from '../lib/pluginRuntime';
-import { resolveAppleCover } from '../lib/appleArtwork';
+import { resolveAppleCover, type AppleAlbumArtwork } from '../lib/appleArtwork';
 import { hostDiscordCover } from '../lib/discordArtwork';
 import { useDiscordPresence } from '../lib/discordPresence';
 import { storageDb } from '../lib/storageDb';
@@ -136,8 +136,10 @@ interface PlayerContextValue {
   appleCovers: boolean;
   setAppleCovers: (enabled: boolean) => void;
   appleCoverUrl: string | null;
-  discordPairingCode: string;
-  setDiscordPairingCode: (code: string) => void;
+  appleCoverImage?: string;
+  discordAvailable: boolean;
+  discordConnected: boolean;
+  disconnectDiscord: () => Promise<void>;
   discordStatus: string;
   discordAnimatedCovers: boolean;
   setDiscordAnimatedCovers: (enabled: boolean) => void;
@@ -340,8 +342,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [canvasEnabled, setCanvasEnabledState] = useState<boolean>(initialPrefs.canvasEnabled ?? true);
   const [appleCovers, setAppleCoversState] = useState(initialPrefs.appleCovers ?? false);
   const [discordAnimatedCovers, setDiscordAnimatedCoversState] = useState(initialPrefs.discordAnimatedCovers ?? false);
-  const [discordPairingCode, setDiscordPairingCode] = useState('');
-  const [cover, setCover] = useState<{ trackId: string; url: string } | null>(null);
+  const [cover, setCover] = useState<{ trackId: string; artwork: AppleAlbumArtwork } | null>(null);
   const [discordImage, setDiscordImage] = useState<{ coverUrl: string; url: string } | null>(null);
   const [videoCanvas, setVideoCanvas] = useState<PluginVideoCanvasResult | null>(null);
   const [videoMode, setVideoModeState] = useState(false);
@@ -382,10 +383,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const toastTimerRef = useRef<number | null>(null);
 
   const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
-  const appleCoverUrl = cover?.trackId === currentTrack?.id ? cover?.url ?? null : null;
+  const currentCover = cover?.trackId === currentTrack?.id ? cover?.artwork : undefined;
+  const appleCoverUrl = currentCover?.motionUrl ?? null;
+  const appleCoverImage = currentCover?.imageUrl;
   const presenceImage = discordAnimatedCovers && discordImage?.coverUrl === appleCoverUrl ? discordImage?.url : undefined;
-  const { status: discordStatus, paired: discordPaired } = useDiscordPresence(discordPairingCode, currentTrack, engineState, presenceImage);
-  const lookupTrack = currentTrack && ((appleCovers && nowPlayingOpen) || (discordAnimatedCovers && discordPaired))
+  const {
+    status: discordStatus, connected: discordConnected, available: discordAvailable, disconnect: disconnectDiscord,
+  } = useDiscordPresence(currentTrack, engineState, presenceImage, settingsOpen);
+  const lookupTrack = currentTrack && ((appleCovers && nowPlayingOpen) || (discordAnimatedCovers && discordConnected))
     ? currentTrack
     : null;
 
@@ -393,23 +398,29 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     if (!lookupTrack) return;
     const controller = new AbortController();
     void resolveAppleCover(lookupTrack, AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]))
-      .then((url) => {
-        if (!controller.signal.aborted) setCover(url ? { trackId: lookupTrack.id, url } : null);
+      .then((artwork) => {
+        if (!controller.signal.aborted) setCover(artwork ? { trackId: lookupTrack.id, artwork } : null);
       }).catch(() => {});
     return () => controller.abort();
   }, [lookupTrack]);
 
-  const convertDiscordCover = Boolean(discordAnimatedCovers && discordPaired && engineState.isPlaying && appleCoverUrl);
+  const convertDiscordCover = Boolean(discordAnimatedCovers && discordConnected && engineState.isPlaying && appleCoverUrl);
   useEffect(() => {
     if (!convertDiscordCover || !appleCoverUrl) return;
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]);
-    const upload = () => void hostDiscordCover(appleCoverUrl, signal).then((url) => {
-      if (!signal.aborted) setDiscordImage({ coverUrl: appleCoverUrl, url });
-    }).catch(() => {});
+    const upload = () => {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]);
+      void hostDiscordCover(appleCoverUrl, signal).then((url) => {
+        if (!signal.aborted) setDiscordImage({ coverUrl: appleCoverUrl, url });
+      }).catch(() => {
+        if (!controller.signal.aborted) setDiscordImage(null);
+      });
+    };
     const delay = window.setTimeout(upload, 2500);
+    const refresh = window.setInterval(upload, 4 * 60_000);
     return () => {
       window.clearTimeout(delay);
+      window.clearInterval(refresh);
       controller.abort();
     };
   }, [convertDiscordCover, appleCoverUrl]);
@@ -545,7 +556,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       return pluginRuntime.supportsRecommendations();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [plugins, homeFrontends, homeSelection],
+    [plugins],
   );
 
   const hasVideoCanvasService = useMemo(
@@ -1694,8 +1705,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     appleCovers,
     setAppleCovers,
     appleCoverUrl,
-    discordPairingCode,
-    setDiscordPairingCode,
+    appleCoverImage,
+    discordAvailable,
+    discordConnected,
+    disconnectDiscord,
     discordStatus,
     discordAnimatedCovers,
     setDiscordAnimatedCovers,

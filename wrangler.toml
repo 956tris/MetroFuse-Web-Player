@@ -21,3 +21,11 @@ class_name = "LoginSessionDO"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["LoginSessionDO"]
+
+[[durable_objects.bindings]]
+name = "DISCORD_SESSIONS"
+class_name = "DiscordPresenceSession"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["DiscordPresenceSession"]

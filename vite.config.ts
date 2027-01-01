@@ -729,6 +729,7 @@ function metroFuseProxyPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), metroFuseProxyPlugin()],
+  optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
   server: {
     port: 5174,
   },

@@ -202,9 +202,15 @@ export interface WebLoginConfig {
   };
 }
 
+export interface RecommendationCursor {
+  pluginId: string;
+  catalogId: string;
+  token: string;
+}
+
 export interface RecommendationsPageResult {
   tracks: Track[];
-  continuation: string | null;
+  continuation: RecommendationCursor | null;
 }
 
 export interface PluginVideoCanvasResult {

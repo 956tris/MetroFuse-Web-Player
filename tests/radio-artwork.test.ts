@@ -1,0 +1,83 @@
+import { describe, expect, it, vi } from 'vitest';
+import { MetroFusePluginRuntime } from '../src/lib/pluginRuntime';
+import { readAppleCover } from '../src/lib/appleArtwork';
+import { getTmpfilesDownload, pickArtworkRendition, readArtworkParts } from '../src/lib/discordArtwork';
+import type { Track } from '../src/types/models';
+
+const appleHost = 'https://mvod.itunes.apple.com';
+const base = new URL('/album/master.m3u8', appleHost);
+
+describe('recommendation routing', () => {
+  it('uses raw provider IDs, scopes pagination to the original catalog, and ignores a repeated cursor', async () => {
+    const spotify = 'metrofuse.spotify';
+    const youtube = 'metrofuse.youtube-music';
+    const track: Track = {
+      id: 'plugin:' + spotify + ':spotify:track:seed',
+      providerTrackId: 'plugin:' + spotify + ':spotify:track:seed',
+      source: 'plugin', pluginId: spotify, title: 'Seed', artist: 'Artist', album: 'Album',
+      durationMs: 201_000, addedAt: 0, extras: { youtube: 'abc123XYZ45' },
+    };
+    const spotifyRecommendations = vi.fn().mockResolvedValue({ tracks: [] });
+    const wrongYoutubeCatalog = vi.fn().mockResolvedValue({ tracks: [] });
+    const youtubeRecommendations = vi.fn()
+      .mockResolvedValueOnce({
+        tracks: [{ id: 'first', title: 'First', durationMs: 120_000 }, { id: 'first', title: 'Duplicate' }],
+        continuation: 'next',
+      })
+      .mockResolvedValueOnce({ tracks: [{ id: 'second', title: 'Second' }], continuation: 'next' });
+    const runtime = new MetroFusePluginRuntime();
+    // Supply installed catalog handlers without IndexedDB or a real provider account.
+    Object.assign(runtime, { active: new Map([
+      [youtube, { catalogProviders: new Map([
+        ['other', { recommendations: wrongYoutubeCatalog }],
+        ['radio', { recommendations: youtubeRecommendations }],
+      ]) }],
+      [spotify, { catalogProviders: new Map([['spotify', { recommendations: spotifyRecommendations }]]) }],
+    ]) });
+    const first = await runtime.fetchRecommendations(track);
+    expect(spotifyRecommendations).toHaveBeenCalledWith(expect.objectContaining({
+      identity: expect.objectContaining({ canonicalId: 'spotify:track:seed' }),
+    }));
+    expect(first.tracks).toHaveLength(1);
+    expect(first.tracks[0]).toMatchObject({ pluginId: youtube, durationMs: 120_000 });
+    expect(first.continuation).toEqual({ pluginId: youtube, catalogId: 'radio', token: 'next' });
+    const second = await runtime.fetchRecommendations(track, { continuation: first.continuation });
+    expect(spotifyRecommendations).toHaveBeenCalledTimes(1);
+    expect(wrongYoutubeCatalog).toHaveBeenCalledTimes(1);
+    expect(youtubeRecommendations).toHaveBeenLastCalledWith(expect.objectContaining({
+      identity: expect.objectContaining({ identifiers: expect.objectContaining({ youtube: 'abc123XYZ45' }) }),
+      continuation: 'next',
+    }));
+    expect(second.tracks[0].title).toBe('Second');
+    expect(second.continuation).toBeNull();
+  });
+});
+
+describe('animated Apple Music artwork', () => {
+  it('selects the square editorial cover and ignores untrusted artwork URLs', () => {
+    expect(readAppleCover(
+      '{"motionDetailSquare":{"previewFrame":{"width":800},"video":"' + base.href + '"}}',
+    )).toBe(base.href);
+    expect(readAppleCover('{"motionDetailSquare":{"video":"https://example.com/foreign.m3u8"}}')).toBeNull();
+  });
+
+  it('uses the signed GIF preview published by tmpfiles', () => {
+    const page = new URL('https://tmpfiles.org/w8e2eY4tFH6Q/cover.gif');
+    const download = 'https://tmpfiles.org/dl/1798837885.a1f106361754f1d9/w8e2eY4tFH6Q/cover.gif';
+    expect(getTmpfilesDownload(page, '<img id="img_preview" src="' + download + '"/>')).toBe(download);
+    expect(() => getTmpfilesDownload(page, '<img id="img_preview" src="https://example.com/cover.gif"/>')).toThrow();
+  });
+
+  it('selects a silent AVC rendition and reads its fragmented MP4 byte ranges', () => {
+    const master = '#EXTM3U\n' +
+      '#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=384x384,CODECS="avc1.42E01E,mp4a.40.2"\naudio.m3u8\n' +
+      '#EXT-X-STREAM-INF:BANDWIDTH=110,RESOLUTION=486x486,CODECS="avc1.64001f"\nsquare.m3u8\n';
+    const rendition = pickArtworkRendition(master, base);
+    expect(rendition.href).toBe(appleHost + '/album/square.m3u8');
+    const parts = readArtworkParts('#EXTM3U\n#EXT-X-MAP:URI="video.mp4",BYTERANGE="877@0"\n' +
+      '#EXTINF:3.8,\n#EXT-X-BYTERANGE:500@877\nvideo.mp4\n' +
+      '#EXTINF:3.8,\n#EXT-X-BYTERANGE:400\nvideo.mp4\n' +
+      '#EXTINF:3.8,\n#EXT-X-BYTERANGE:450\nvideo.mp4\n', rendition);
+    expect(parts.map(({ range }) => range)).toEqual(['bytes=0-876', 'bytes=877-1376', 'bytes=1377-1776']);
+  });
+});

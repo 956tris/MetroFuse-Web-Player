@@ -17,6 +17,7 @@
     "deploy": "npm run build && wrangler deploy && wrangler pages deploy ../dist --cwd pages --project-name metrofuse-player --branch main"
   },
   "dependencies": {
+    "@ffmpeg/ffmpeg": "0.12.15",
     "@kawarp/core": "1.1.1",
     "@uimaxbai/am-lyrics": "1.8.8",
     "bgutils-js": "^4.0.3",

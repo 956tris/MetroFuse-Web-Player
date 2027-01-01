@@ -1,3 +1,4 @@
+import { AnimatedAlbumCover } from './AnimatedAlbumCover';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
@@ -88,6 +89,9 @@ export function NowPlayingOverlay() {
     nowPlayingOpen,
     setNowPlayingOpen,
     currentTrack,
+    appleCovers,
+    appleCoverUrl,
+    appleCoverImage,
     engineState,
     shuffle,
     repeat,
@@ -446,6 +450,10 @@ export function NowPlayingOverlay() {
         clearAllCanvasVideos();
         return;
       }
+      if (appleCovers && appleCoverUrl) {
+        showCoverFallback();
+        return;
+      }
       try {
         const resolved = await fetchSpotifyRelayCanvas(currentTrack, abortCtrl.signal);
         if (gen !== generationRef.current) return;
@@ -663,7 +671,7 @@ export function NowPlayingOverlay() {
       document.removeEventListener('visibilitychange', syncCoverAnimation);
       kawarpRef.current?.stop();
     };
-  }, [nowPlayingOpen, currentTrack?.id, currentTrack?.artworkUrl, canvasImmersive, videoMode, hasVideoService, clearAllCanvasVideos, releaseLayer]);
+  }, [nowPlayingOpen, currentTrack?.id, currentTrack?.artworkUrl, canvasImmersive, videoMode, hasVideoService, appleCovers, appleCoverUrl, clearAllCanvasVideos, releaseLayer]);
 
   // Pause/resume Canvas looping video cleanly with audio playback state
   useEffect(() => {
@@ -696,6 +704,7 @@ export function NowPlayingOverlay() {
   };
 
   const canvasActive = canvasImmersive && hasCanvasVideo && !isVideoActive;
+  const preferredArtwork = (appleCovers ? appleCoverImage : undefined) || currentTrack.artworkUrl;
 
   return (
     <div
@@ -834,21 +843,23 @@ export function NowPlayingOverlay() {
           {/* Bottom-Left Media Column: Album Artwork (when no Canvas) + MetroFuse Material 3 Player Controls with Smooth-Down Animation */}
           <div ref={mediaColRef} className="fullscreen-media-column">
             <div className="fullscreen-artwork-card">
-              {currentTrack.artworkUrl ? (
+              {preferredArtwork ? (
                 <img
-                  src={highResArtworkUrl(currentTrack.artworkUrl)}
+                  src={highResArtworkUrl(preferredArtwork)}
                   alt={currentTrack.title}
                   onError={(e) => {
                     const img = e.currentTarget;
-                    if (currentTrack.artworkUrl && img.src !== currentTrack.artworkUrl) {
-                      img.src = currentTrack.artworkUrl;
-                    }
+                    const originalArtwork = currentTrack.artworkUrl;
+                    if (originalArtwork && img.getAttribute('src') !== originalArtwork) img.src = originalArtwork;
                   }}
                 />
               ) : (
                 <div className="fullscreen-artwork-placeholder">
                   <Music2 size={72} opacity={0.4} />
                 </div>
+              )}
+              {appleCovers && appleCoverUrl && (
+                <AnimatedAlbumCover key={appleCoverUrl} url={appleCoverUrl} playing={engineState.isPlaying} />
               )}
             </div>
 

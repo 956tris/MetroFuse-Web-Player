@@ -20,6 +20,7 @@ import type {
   PluginUiContribution,
   PluginUiNode,
   PluginVideoCanvasResult,
+  RecommendationCursor,
   RecommendationsPageResult,
   SearchResults,
   Track,
@@ -48,6 +49,7 @@ interface RawPluginTrack {
   album?: string;
   duration?: number;
   durationMillis?: number;
+  durationMs?: number;
   artwork?: string;
   extras?: Record<string, string>;
 }
@@ -283,14 +285,21 @@ export async function unpackMfpArchive(
   };
 }
 
+function providerTrackId(id: string, pluginId: string): string {
+  for (const prefix of [`plugin:${pluginId}:`, `metrofuse:${pluginId}:`]) {
+    if (id.startsWith(prefix)) return id.slice(prefix.length);
+  }
+  return id;
+}
+
 function mapRawTrack(raw: RawPluginTrack, pluginId: string): Track | null {
   if (!raw || !raw.title) return null;
-  const rawId = String(raw.id || `${raw.title}-${raw.artist || ''}`);
-  const durationMs = Number(raw.durationMillis ?? raw.duration ?? 0);
+  const rawId = providerTrackId(String(raw.id || `${raw.title}-${raw.artist || ''}`), pluginId);
+  const durationMs = Number(raw.durationMillis ?? raw.durationMs ?? raw.duration ?? 0);
   const extras = raw.extras && typeof raw.extras === 'object' ? { ...raw.extras } : undefined;
   const likeStatus = extras?.likeStatus;
   return {
-    id: rawId.startsWith(`plugin:${pluginId}:`) ? rawId : `plugin:${pluginId}:${rawId}`,
+    id: `plugin:${pluginId}:${rawId}`,
     providerTrackId: rawId,
     pluginId,
     source: 'plugin',
@@ -749,46 +758,47 @@ export class MetroFusePluginRuntime {
 
   async fetchRecommendations(
     track: Track,
-    options?: { continuation?: string | null; limit?: number },
+    options?: { continuation?: RecommendationCursor | null; limit?: number },
   ): Promise<RecommendationsPageResult> {
-    const ordered: Array<[string, ActivePluginState]> = [];
-    if (track.pluginId && this.active.has(track.pluginId)) {
-      ordered.push([track.pluginId, this.active.get(track.pluginId)!]);
-    }
-    for (const entry of this.active.entries()) {
-      if (entry[0] !== track.pluginId) ordered.push(entry);
-    }
+    const cursor = options?.continuation;
+    const owner = track.pluginId;
+    const entries = [...this.active.entries()];
+    if (owner) entries.sort(([left], [right]) => Number(right === owner) - Number(left === owner));
 
-    const identity = {
-      canonicalId: track.providerTrackId || track.id,
-      identifiers: {
-        ...(track.extras ?? {}),
-        ...(track.pluginId ? { pluginOwner: track.pluginId } : {}),
-      },
-    };
     const trackPayload = this.toPluginTrackPayload(track);
+    const identity = {
+      canonicalId: trackPayload.id,
+      ...(track.extras?.isrc ? { isrc: track.extras.isrc } : {}),
+      identifiers: trackPayload.extras,
+    };
 
-    for (const [pluginId, st] of ordered) {
-      const sameOwner = Boolean(track.pluginId && pluginId === track.pluginId);
-      const pluginContinuation = sameOwner ? (options?.continuation ?? null) : null;
-      for (const handlers of st.catalogProviders.values()) {
+    for (const [pluginId, st] of entries) {
+      if (cursor && pluginId !== cursor.pluginId) continue;
+      for (const [catalogId, handlers] of st.catalogProviders) {
+        if (cursor && catalogId !== cursor.catalogId) continue;
         if (typeof handlers.recommendations !== 'function') continue;
         try {
           const raw = (await handlers.recommendations({
             identity,
             track: trackPayload,
-            continuation: pluginContinuation,
-            limit: options?.limit ?? 25,
+            continuation: cursor?.token ?? null,
+            limit: Math.min(100, Math.max(1, options?.limit ?? 25)),
           })) as { tracks?: RawPluginTrack[]; continuation?: string | null } | null;
-          const mapped = (raw?.tracks ?? [])
-            .map((t) => mapRawTrack(t, pluginId))
-            .filter((t): t is Track => Boolean(t));
-          if (mapped.length > 0 || raw?.continuation) {
-            return {
-              tracks: mapped,
-              continuation: typeof raw?.continuation === 'string' && raw.continuation.trim() ? raw.continuation : null,
-            };
-          }
+          if (this.active.get(pluginId) !== st) break;
+          const seen = new Set([track.id]);
+          if (owner === pluginId) seen.add(`plugin:${pluginId}:${trackPayload.id}`);
+          const tracks = (Array.isArray(raw?.tracks) ? raw.tracks : [])
+            .map((candidate) => mapRawTrack(candidate, pluginId))
+            .filter((candidate): candidate is Track => {
+              if (!candidate || seen.has(candidate.id)) return false;
+              seen.add(candidate.id);
+              return true;
+            });
+          const token = raw?.continuation;
+          const continuation = typeof token === 'string' && token.trim() && token.length <= 16384 && token !== cursor?.token
+            ? { pluginId, catalogId, token }
+            : null;
+          if (tracks.length || continuation) return { tracks, continuation };
         } catch (err) {
           this.log(pluginId, 'warn', `Recommendations failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -838,19 +848,22 @@ export class MetroFusePluginRuntime {
   }
 
   private toPluginTrackPayload(track: Track) {
+    const storedId = track.providerTrackId || track.id;
+    const id = track.pluginId ? providerTrackId(storedId, track.pluginId) : storedId;
     return {
-      id: track.providerTrackId || track.id,
-      providerTrackId: track.providerTrackId || track.id,
+      id,
+      providerTrackId: id,
       title: track.title,
       artist: track.artist,
       album: track.album,
       duration: track.durationMs,
       durationMs: track.durationMs,
+      durationMillis: track.durationMs,
       artwork: track.artworkUrl || '',
       extras: {
         ...(track.extras ?? {}),
         ...(track.pluginId ? { pluginOwner: track.pluginId } : {}),
-        ...(track.providerTrackId ? { providerTrackId: track.providerTrackId } : {}),
+        ...(track.pluginId ? { providerTrackId: id } : {}),
       },
     };
   }

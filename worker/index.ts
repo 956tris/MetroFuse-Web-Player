@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { connect } from 'cloudflare:sockets';
+import { handleDiscordRequest, type DiscordEnv } from './discord';
+export { DiscordPresenceSession } from './discord';
 
 const EGRESS_REGIONS = ['enam', 'wnam', 'eeur', 'weur', 'apac'] as const;
 type EgressRegion = (typeof EGRESS_REGIONS)[number];
@@ -1682,8 +1684,9 @@ async function resolveYtmSearchHtmlFallback(
 // Worker Fetch Entrypoint
 // ============================================================================
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env & DiscordEnv): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/discord/')) return handleDiscordRequest(request, env);
 
     // 1. Proxied Login Session Control (/api/login-session/*)
     if (url.pathname.startsWith('/api/login-session')) {
