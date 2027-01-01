@@ -285,6 +285,33 @@ export async function unpackMfpArchive(
   };
 }
 
+function radioRecordingKey(track: Track): string {
+  const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return JSON.stringify([normalize(track.title), normalize(track.artist)]);
+}
+
+export function freshRadioTracks(candidates: Track[], existing: Track[]): Track[] {
+  const seenIds = new Set<string>();
+  const seenIsrcs = new Set<string>();
+  const durations = new Map<string, number[]>();
+  function remember(track: Track, key: string, isrc?: string) {
+    seenIds.add(track.id);
+    if (isrc) seenIsrcs.add(isrc);
+    const existingDurations = durations.get(key) ?? [];
+    existingDurations.push(track.durationMs);
+    durations.set(key, existingDurations);
+  }
+  for (const track of existing) remember(track, radioRecordingKey(track), track.extras?.isrc?.toUpperCase());
+  return candidates.filter((track) => {
+    const key = radioRecordingKey(track);
+    const isrc = track.extras?.isrc?.toUpperCase();
+    if (seenIds.has(track.id) || (isrc && seenIsrcs.has(isrc)) || durations.get(key)?.some((duration) =>
+      duration <= 0 || track.durationMs <= 0 || Math.abs(duration - track.durationMs) < 2500)) return false;
+    remember(track, key, isrc);
+    return true;
+  });
+}
+
 function providerTrackId(id: string, pluginId: string): string {
   for (const prefix of [`plugin:${pluginId}:`, `metrofuse:${pluginId}:`]) {
     if (id.startsWith(prefix)) return id.slice(prefix.length);
@@ -758,7 +785,7 @@ export class MetroFusePluginRuntime {
 
   async fetchRecommendations(
     track: Track,
-    options?: { continuation?: RecommendationCursor | null; limit?: number },
+    options?: { continuation?: RecommendationCursor | null; limit?: number; pluginId?: string },
   ): Promise<RecommendationsPageResult> {
     const cursor = options?.continuation;
     const owner = track.pluginId;
@@ -773,7 +800,8 @@ export class MetroFusePluginRuntime {
     };
 
     for (const [pluginId, st] of entries) {
-      if (cursor && pluginId !== cursor.pluginId) continue;
+      const requestedPlugin = cursor?.pluginId ?? options?.pluginId;
+      if (requestedPlugin && pluginId !== requestedPlugin) continue;
       for (const [catalogId, handlers] of st.catalogProviders) {
         if (cursor && catalogId !== cursor.catalogId) continue;
         if (typeof handlers.recommendations !== 'function') continue;
@@ -785,15 +813,11 @@ export class MetroFusePluginRuntime {
             limit: Math.min(100, Math.max(1, options?.limit ?? 25)),
           })) as { tracks?: RawPluginTrack[]; continuation?: string | null } | null;
           if (this.active.get(pluginId) !== st) break;
-          const seen = new Set([track.id]);
-          if (owner === pluginId) seen.add(`plugin:${pluginId}:${trackPayload.id}`);
-          const tracks = (Array.isArray(raw?.tracks) ? raw.tracks : [])
+          const candidates = (Array.isArray(raw?.tracks) ? raw.tracks : [])
             .map((candidate) => mapRawTrack(candidate, pluginId))
-            .filter((candidate): candidate is Track => {
-              if (!candidate || seen.has(candidate.id)) return false;
-              seen.add(candidate.id);
-              return true;
-            });
+            .filter((candidate): candidate is Track => Boolean(candidate));
+          const seedId = owner ? 'plugin:' + owner + ':' + trackPayload.id : track.id;
+          const tracks = freshRadioTracks(candidates, [{ ...track, id: seedId }]);
           const token = raw?.continuation;
           const continuation = typeof token === 'string' && token.trim() && token.length <= 16384 && token !== cursor?.token
             ? { pluginId, catalogId, token }

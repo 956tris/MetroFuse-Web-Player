@@ -4,7 +4,7 @@ import { detectExactCodec, formatBadgeLabel, inspectAudioFile } from '../lib/aud
 import { applyTheme } from '../lib/colorTheme';
 import { generateDemoTracks } from '../lib/demoTracks';
 import { fetchAllMetroFuseLyrics, parseLyrics } from '../lib/lyricsEngine';
-import { pluginRuntime } from '../lib/pluginRuntime';
+import { freshRadioTracks, pluginRuntime } from '../lib/pluginRuntime';
 import { resolveAppleCover, type AppleAlbumArtwork } from '../lib/appleArtwork';
 import { hostDiscordCover } from '../lib/discordArtwork';
 import { useDiscordPresence } from '../lib/discordPresence';
@@ -109,6 +109,7 @@ interface PlayerContextValue {
   setAudioQuality: (preset: AudioQualityPreset) => void;
   setProxyRemoteAudio: (v: boolean) => void;
   playTrack: (track: Track, newQueue?: Track[]) => Promise<void>;
+  playSearchTrack: (track: Track) => Promise<void>;
   playQueue: (tracks: Track[], startIndex?: number) => Promise<void>;
   addToQueue: (tracks: Track[]) => void;
   removeFromQueue: (index: number) => void;
@@ -1144,13 +1145,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setLyrics(null);
   }, []);
 
-  const requestRadio = useCallback(async (seed: Track, continuation: RecommendationCursor | null, limit: number) => {
+  const requestRadio = useCallback(async (seed: Track, continuation: RecommendationCursor | null, limit: number, pluginId?: string) => {
     if (radioRequestRef.current) return null;
     const request = Symbol();
     radioRequestRef.current = request;
     setRadioLoading(true);
     try {
-      const page = await pluginRuntime.fetchRecommendations(seed, { continuation, limit });
+      const page = await pluginRuntime.fetchRecommendations(seed, { continuation, limit, pluginId });
       return radioRequestRef.current === request ? page : null;
     } finally {
       if (radioRequestRef.current === request) {
@@ -1159,6 +1160,22 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       }
     }
   }, []);
+
+  const playSearchTrack = useCallback(async (track: Track) => {
+    const playback = playQueue([track]);
+    const generation = playbackGenRef.current;
+    if (!autoplayRef.current || !track.pluginId || !pluginRuntime.supportsRecommendations(track.pluginId)) {
+      await playback;
+      return;
+    }
+
+    const [page] = await Promise.all([requestRadio(track, null, 25, track.pluginId), playback]);
+    if (!page?.tracks.length || playbackGenRef.current !== generation ||
+        queueRef.current.length !== 1 || queueRef.current[0].id !== track.id || !autoplayRef.current) return;
+    setQueue((previous) => previous.length === 1 && previous[0].id === track.id ? [...previous, ...page.tracks] : previous);
+    setRadioSeedTrack(track);
+    setRadioContinuation(page.continuation);
+  }, [playQueue, requestRadio]);
 
   const startRadio = useCallback(async (seed: Track) => {
     const page = await requestRadio(seed, null, 25);
@@ -1185,8 +1202,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     if (!seed || !cursor) return;
     const page = await requestRadio(seed, cursor, 25);
     if (!page) return;
-    const existing = new Set(queueRef.current.map((track) => track.id));
-    const fresh = page.tracks.filter((track) => !existing.has(track.id));
+    const fresh = freshRadioTracks(page.tracks, queueRef.current);
     setRadioContinuation(page.continuation);
     setQueue((previous) => [...previous, ...fresh]);
     showToast(fresh.length ? `Added ${fresh.length} similar tracks` : 'No more similar tracks found on this page');
@@ -1215,8 +1231,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         const page = await requestRadio(seed, radioContRef.current, 25);
         if (!page || playbackGenRef.current !== playback) return;
         const latestQueue = queueRef.current;
-        const existing = new Set(latestQueue.map((track) => track.id));
-        const fresh = page.tracks.filter((track) => !existing.has(track.id));
+        const fresh = freshRadioTracks(page.tracks, latestQueue);
         setRadioSeedTrack(seed);
         setRadioContinuation(page.continuation);
         if (fresh.length) setQueue([...latestQueue, ...fresh]);
@@ -1680,6 +1695,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setAudioQuality,
     setProxyRemoteAudio,
     playTrack,
+    playSearchTrack,
     playQueue,
     addToQueue,
     removeFromQueue,

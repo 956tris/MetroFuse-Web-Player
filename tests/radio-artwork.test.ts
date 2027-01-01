@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MetroFusePluginRuntime } from '../src/lib/pluginRuntime';
+import { freshRadioTracks, MetroFusePluginRuntime } from '../src/lib/pluginRuntime';
 import { readAppleCover, resolveAppleCover } from '../src/lib/appleArtwork';
 import { getTmpfilesDownload, pickArtworkRendition, readArtworkParts } from '../src/lib/discordArtwork';
 import type { Track } from '../src/types/models';
@@ -8,6 +8,20 @@ const appleHost = 'https://mvod.itunes.apple.com';
 const base = new URL('/album/master.m3u8', appleHost);
 
 describe('recommendation routing', () => {
+  it('drops reissues of the seed and repeated recordings from radio pages', () => {
+    const seed: Track = {
+      id: 'album-version', title: 'Flashing Lights', artist: 'Kanye West, Dwele', album: 'Graduation',
+      durationMs: 237_000, source: 'plugin', addedAt: 0,
+    };
+    const next = { ...seed, id: 'related-version', title: 'Good Life', durationMs: 207_000 };
+    expect(freshRadioTracks([
+      { ...seed, id: 'compilation-version', album: 'Compilation', durationMs: 237_800 },
+      next,
+      { ...next, id: 'reissued-related', durationMs: 206_000 },
+      { ...seed, id: 'other-version', title: 'Flashing Lights (Live)', durationMs: 190_000 },
+    ], [seed]).map((track) => track.id)).toEqual(['related-version', 'other-version']);
+  });
+
   it('uses raw provider IDs, scopes pagination to the original catalog, and ignores a repeated cursor', async () => {
     const spotify = 'metrofuse.spotify';
     const youtube = 'metrofuse.youtube-music';
