@@ -864,12 +864,23 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         const blobUrl = URL.createObjectURL(blob);
-        const played = await audioEngine.loadAndPlay(blobUrl, {
+        setStartedTrackId(track.id);
+        await audioEngine.loadAndPlay(blobUrl, { isBlobUrl: true, durationHintMs: track.durationMs });
+        return;
+      }
+
+      // Check local IndexedDB stream cache first (0ms start, 0 Cloudflare Worker requests!)
+      const cachedAudio = await storageDb.getCachedAudio(track.id).catch(() => undefined);
+      if (myGen !== playbackGenRef.current) return;
+      if (cachedAudio?.blob && cachedAudio.blob.size > 0) {
+        const blobUrl = URL.createObjectURL(cachedAudio.blob);
+        setStartedTrackId(track.id);
+        const ok = await audioEngine.loadAndPlay(blobUrl, {
           isBlobUrl: true,
           durationHintMs: track.durationMs,
         });
-        if (played && myGen === playbackGenRef.current) setStartedTrackId(track.id);
-        return;
+        if (ok) return;
+        URL.revokeObjectURL(blobUrl);
       }
 
       if (track.streamUrl) {
@@ -1560,6 +1571,17 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     const unsubAudio = audioEngine.subscribe((snap) => setEngineState(snap));
     audioEngine.setOnEnded(() => {
       void nextTrack();
+    });
+    audioEngine.setOnCrossfadeAdvance(() => {
+      const q = queueRef.current;
+      const idx = queueIndexRef.current;
+      const nextIdx = idx + 1;
+      if (nextIdx >= q.length) return false;
+      const nextItem = q[nextIdx];
+      setQueueIndex(nextIdx);
+      setHistory((prev) => [{ track: nextItem, playedAt: Date.now() }, ...prev].slice(0, 150));
+      void loadLyricsForTrack(nextItem, false);
+      return true;
     });
 
     const unsubPlugins = pluginRuntime.subscribe(() => {

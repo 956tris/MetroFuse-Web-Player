@@ -162,6 +162,8 @@ export function AppleMusicLyrics({
     };
 
     const unsubAudio = audioEngine.subscribe((snap) => {
+      // Never let a source upgrade / micro-crossfade snap lyrics backward to 0:00
+      if (snap.swapping) return;
       anchorAudioMs = audioEngine.getPreciseTimeSec() * 1000;
       anchorWallMs = performance.now();
       if (!disposed && document.visibilityState !== 'hidden') {
@@ -200,7 +202,6 @@ export function AppleMusicLyrics({
     track?.title,
     track?.artist,
     track?.album,
-    track?.durationMs,
     track?.extras?.isrc,
     fullscreen,
   ]);

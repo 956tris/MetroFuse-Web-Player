@@ -1,7 +1,17 @@
 import type { InstalledPluginRecord, LyricsDocument, Playlist, Track } from '../types/models';
 
 const DB_NAME = 'metrofuse-web-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const MAX_CACHED_AUDIO_BYTES = 200 * 1024 * 1024; // 200 MiB LRU cap for streamed audio
+
+export interface CachedAudioEntry {
+  trackId: string;
+  blob: Blob;
+  mimeType: string;
+  sizeBytes: number;
+  savedAt: number;
+  lastPlayedAt: number;
+}
 
 type StoreName =
   | 'tracks'
@@ -10,7 +20,8 @@ type StoreName =
   | 'lyrics'
   | 'plugins'
   | 'pluginStorage'
-  | 'pluginSettings';
+  | 'pluginSettings'
+  | 'cachedAudio';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -28,6 +39,7 @@ function openDb(): Promise<IDBDatabase> {
         'plugins',
         'pluginStorage',
         'pluginSettings',
+        'cachedAudio',
       ];
       for (const name of stores) {
         if (!db.objectStoreNames.contains(name)) {
@@ -150,5 +162,58 @@ export const storageDb = {
   },
   async savePluginSettings(pluginId: string, data: Record<string, unknown>): Promise<void> {
     await idbPut('pluginSettings', pluginId, data);
+  },
+
+  // Bounded LRU cache for streamed remote audio (cuts Worker requests to 0 on repeat plays!)
+  async getCachedAudio(trackId: string): Promise<CachedAudioEntry | undefined> {
+    const entry = await idbGet<CachedAudioEntry>('cachedAudio', trackId);
+    if (!entry) return undefined;
+    void idbPut('cachedAudio', trackId, { ...entry, lastPlayedAt: Date.now() }).catch(() => {});
+    return entry;
+  },
+  async saveCachedAudio(trackId: string, blob: Blob, mimeType?: string): Promise<void> {
+    if (!blob || blob.size === 0 || blob.size > 64 * 1024 * 1024) return;
+    const now = Date.now();
+    await idbPut('cachedAudio', trackId, {
+      trackId,
+      blob,
+      mimeType: mimeType || blob.type || 'audio/mpeg',
+      sizeBytes: blob.size,
+      savedAt: now,
+      lastPlayedAt: now,
+    } satisfies CachedAudioEntry);
+    // Evict least-recently-played entries if over 200 MiB
+    const all = await idbGetAll<CachedAudioEntry>('cachedAudio');
+    let total = all.reduce((sum, e) => sum + (e.sizeBytes || 0), 0);
+    if (total > MAX_CACHED_AUDIO_BYTES) {
+      all.sort((a, b) => (a.lastPlayedAt || 0) - (b.lastPlayedAt || 0));
+      for (const old of all) {
+        if (total <= MAX_CACHED_AUDIO_BYTES) break;
+        if (old.trackId === trackId) continue;
+        await idbDelete('cachedAudio', old.trackId);
+        total -= old.sizeBytes || 0;
+      }
+    }
+  },
+  async getCacheStats(): Promise<{ tracks: number; sizeBytes: number; lyrics: number }> {
+    const [audio, lyrics] = await Promise.all([
+      idbGetAll<CachedAudioEntry>('cachedAudio'),
+      idbGetAll<LyricsDocument>('lyrics'),
+    ]);
+    return {
+      tracks: audio.length,
+      sizeBytes: audio.reduce((sum, e) => sum + (e.sizeBytes || 0), 0),
+      lyrics: lyrics.length,
+    };
+  },
+  async clearStreamCache(): Promise<void> {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['cachedAudio', 'lyrics'], 'readwrite');
+      tx.objectStore('cachedAudio').clear();
+      tx.objectStore('lyrics').clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
   },
 };

@@ -21,24 +21,43 @@ export interface AudioEngineSnapshot {
   muted: boolean;
   playbackRate: number;
   loading: boolean;
+  swapping: boolean;
   error: string | null;
+}
+
+interface Deck {
+  id: 'A' | 'B';
+  audio: HTMLAudioElement;
+  sourceNode: MediaElementAudioSourceNode | null;
+  gainNode: GainNode | null;
+  hls: Hls | null;
+  blobUrl: string | null;
+  preloadedKey: string | null;
 }
 
 type Listener = (snapshot: AudioEngineSnapshot) => void;
 
 export class MetroFuseAudioEngine {
-  private audio: HTMLAudioElement;
+  private decks: [Deck, Deck];
+  private activeIdx: 0 | 1 = 0;
   private ctx: AudioContext | null = null;
-  private sourceNode: MediaElementAudioSourceNode | null = null;
   private filters: BiquadFilterNode[] = [];
-  private gainNode: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
-  private hls: Hls | null = null;
+
   private eqEnabled = true;
   private eqGains: number[] = EQ_PRESETS[0].gains.slice();
+  private normalizationEnabled = false;
+  private crossfadeSec = 0;
+  private gaplessEnabled = true;
+  private crossfading = false;
+  private swapping = false;
+  private swapGeneration = 0;
+
   private listeners = new Set<Listener>();
   private onEndedCallback: (() => void) | null = null;
-  private currentBlobUrl: string | null = null;
+  private onCrossfadeAdvanceCallback: (() => boolean) | null = null;
 
   private snapshot: AudioEngineSnapshot = {
     isPlaying: false,
@@ -48,41 +67,104 @@ export class MetroFuseAudioEngine {
     muted: false,
     playbackRate: 1,
     loading: false,
+    swapping: false,
     error: null,
   };
 
   constructor() {
-    this.audio = new Audio();
-    this.audio.crossOrigin = 'anonymous';
-    this.audio.preload = 'auto';
-    this.audio.volume = this.snapshot.volume;
+    this.decks = [this.createDeck('A', 0), this.createDeck('B', 1)];
+    this.decks[0].audio.volume = this.snapshot.volume;
+    this.decks[1].audio.volume = this.snapshot.volume;
+  }
 
-    this.audio.addEventListener('play', () => this.patch({ isPlaying: true, loading: false, error: null }));
-    this.audio.addEventListener('pause', () => this.patch({ isPlaying: false }));
-    this.audio.addEventListener('waiting', () => this.patch({ loading: true }));
-    this.audio.addEventListener('canplay', () => this.patch({ loading: false }));
-    this.audio.addEventListener('timeupdate', () => {
-      this.patch({
-        currentTimeMs: Math.round((this.audio.currentTime || 0) * 1000),
-        durationMs: Number.isFinite(this.audio.duration) ? Math.round(this.audio.duration * 1000) : this.snapshot.durationMs,
-      });
+  private createDeck(id: 'A' | 'B', index: 0 | 1): Deck {
+    const audio = new Audio();
+    audio.crossOrigin = 'anonymous';
+    audio.preload = 'auto';
+    audio.volume = this.snapshot.volume;
+
+    const deck: Deck = {
+      id,
+      audio,
+      sourceNode: null,
+      gainNode: null,
+      hls: null,
+      blobUrl: null,
+      preloadedKey: null,
+    };
+
+    const isActive = () => this.activeIdx === index;
+
+    audio.addEventListener('play', () => {
+      if (!isActive() || this.swapping) return;
+      this.patch({ isPlaying: true, loading: false, error: null });
     });
-    this.audio.addEventListener('loadedmetadata', () => {
-      if (Number.isFinite(this.audio.duration)) {
-        this.patch({ durationMs: Math.round(this.audio.duration * 1000) });
+    audio.addEventListener('pause', () => {
+      if (!isActive() || this.swapping) return;
+      this.patch({ isPlaying: false });
+    });
+    audio.addEventListener('waiting', () => {
+      if (!isActive() || this.swapping) return;
+      this.patch({ loading: true });
+    });
+    audio.addEventListener('canplay', () => {
+      if (!isActive() || this.swapping) return;
+      this.patch({ loading: false });
+    });
+    audio.addEventListener('timeupdate', () => {
+      if (!isActive() || this.swapping) return;
+      const curMs = Math.round((audio.currentTime || 0) * 1000);
+      const durMs = Number.isFinite(audio.duration) ? Math.round(audio.duration * 1000) : this.snapshot.durationMs;
+      this.patch({ currentTimeMs: curMs, durationMs: durMs });
+
+      // Trigger automatic crossfade transition when approaching EOF with a preloaded standby deck
+      if (
+        this.crossfadeSec > 0 &&
+        !this.crossfading &&
+        this.standby.preloadedKey &&
+        durMs > (this.crossfadeSec + 3) * 1000 &&
+        durMs - curMs <= this.crossfadeSec * 1000
+      ) {
+        this.triggerCrossfadeToStandby();
       }
     });
-    this.audio.addEventListener('ended', () => {
+    audio.addEventListener('loadedmetadata', () => {
+      if (!isActive() || this.swapping) return;
+      if (Number.isFinite(audio.duration)) {
+        this.patch({ durationMs: Math.round(audio.duration * 1000) });
+      }
+    });
+    audio.addEventListener('ended', () => {
+      if (!isActive() || this.swapping || this.crossfading) return;
+      if (this.gaplessEnabled && this.standby.preloadedKey) {
+        this.triggerGaplessAdvance();
+        return;
+      }
       this.patch({ isPlaying: false });
       this.onEndedCallback?.();
     });
-    this.audio.addEventListener('error', () => {
+    audio.addEventListener('error', () => {
+      if (!isActive() || this.swapping) return;
       this.patch({
         isPlaying: false,
         loading: false,
         error: 'Audio playback failed. The stream format or remote host may be unavailable.',
       });
     });
+
+    return deck;
+  }
+
+  private get active(): Deck {
+    return this.decks[this.activeIdx];
+  }
+
+  private get standby(): Deck {
+    return this.decks[this.activeIdx === 0 ? 1 : 0];
+  }
+
+  private get standbyIdx(): 0 | 1 {
+    return this.activeIdx === 0 ? 1 : 0;
   }
 
   private ensureGraph() {
@@ -92,11 +174,11 @@ export class MetroFuseAudioEngine {
       }
       return;
     }
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     this.ctx = new AudioCtx();
-    this.sourceNode = this.ctx.createMediaElementSource(this.audio);
 
     this.filters = EQ_FREQUENCIES.map((freq, idx) => {
       const filter = this.ctx!.createBiquadFilter();
@@ -107,21 +189,58 @@ export class MetroFuseAudioEngine {
       return filter;
     });
 
-    this.gainNode = this.ctx.createGain();
-    this.gainNode.gain.value = 1;
+    // Transparent loudness leveling (bypassed via neutral threshold/ratio when disabled)
+    this.compressor = this.ctx.createDynamicsCompressor();
+    this.applyNormalizationParams();
+
+    this.masterGain = this.ctx.createGain();
+    this.masterGain.gain.value = this.normalizationEnabled ? 1.15 : 1.0;
 
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 256;
     this.analyser.smoothingTimeConstant = 0.82;
 
-    let node: AudioNode = this.sourceNode;
-    for (const filter of this.filters) {
-      node.connect(filter);
-      node = filter;
+    // Chain: deckA/B -> deckGainA/B -> 10-band EQ -> compressor -> masterGain -> analyser -> destination
+    const eqInput = this.filters[0];
+    for (let i = 0; i < this.decks.length; i++) {
+      const deck = this.decks[i];
+      deck.sourceNode = this.ctx.createMediaElementSource(deck.audio);
+      deck.gainNode = this.ctx.createGain();
+      deck.gainNode.gain.value = i === this.activeIdx ? 1 : 0;
+      deck.sourceNode.connect(deck.gainNode);
+      deck.gainNode.connect(eqInput);
     }
-    node.connect(this.gainNode);
-    this.gainNode.connect(this.analyser);
+
+    let node: AudioNode = eqInput;
+    for (let i = 1; i < this.filters.length; i++) {
+      node.connect(this.filters[i]);
+      node = this.filters[i];
+    }
+    node.connect(this.compressor);
+    this.compressor.connect(this.masterGain);
+    this.masterGain.connect(this.analyser);
     this.analyser.connect(this.ctx.destination);
+  }
+
+  private applyNormalizationParams() {
+    if (!this.compressor || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.normalizationEnabled) {
+      this.compressor.threshold.setValueAtTime(-18, now);
+      this.compressor.knee.setValueAtTime(16, now);
+      this.compressor.ratio.setValueAtTime(3.2, now);
+      this.compressor.attack.setValueAtTime(0.015, now);
+      this.compressor.release.setValueAtTime(0.22, now);
+    } else {
+      this.compressor.threshold.setValueAtTime(0, now);
+      this.compressor.knee.setValueAtTime(0, now);
+      this.compressor.ratio.setValueAtTime(1, now);
+      this.compressor.attack.setValueAtTime(0.003, now);
+      this.compressor.release.setValueAtTime(0.25, now);
+    }
+    if (this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(this.normalizationEnabled ? 1.15 : 1.0, now, 0.05);
+    }
   }
 
   private patch(next: Partial<AudioEngineSnapshot>) {
@@ -129,6 +248,21 @@ export class MetroFuseAudioEngine {
     for (const listener of this.listeners) {
       listener(this.snapshot);
     }
+  }
+
+  private clearDeckMedia(deck: Deck, revokeBlob = true) {
+    if (deck.hls) {
+      deck.hls.destroy();
+      deck.hls = null;
+    }
+    deck.preloadedKey = null;
+    if (deck.blobUrl && revokeBlob) {
+      URL.revokeObjectURL(deck.blobUrl);
+      deck.blobUrl = null;
+    }
+    deck.audio.pause();
+    deck.audio.removeAttribute('src');
+    deck.audio.load();
   }
 
   subscribe(listener: Listener): () => void {
@@ -143,6 +277,11 @@ export class MetroFuseAudioEngine {
 
   setOnEnded(cb: () => void) {
     this.onEndedCallback = cb;
+  }
+
+  /** Called right when a preloaded gapless/crossfade transition promotes standby -> active. */
+  setOnCrossfadeAdvance(cb: () => boolean) {
+    this.onCrossfadeAdvanceCallback = cb;
   }
 
   getAnalyser(): AnalyserNode | null {
@@ -167,6 +306,158 @@ export class MetroFuseAudioEngine {
     });
   }
 
+  setNormalizationEnabled(enabled: boolean) {
+    this.normalizationEnabled = enabled;
+    this.applyNormalizationParams();
+  }
+
+  setCrossfadeSeconds(seconds: number) {
+    this.crossfadeSec = Math.max(0, Math.min(12, Math.round(seconds)));
+  }
+
+  setGaplessEnabled(enabled: boolean) {
+    this.gaplessEnabled = enabled;
+  }
+
+  private resolveEffectiveUrl(url: string, useProxyForRemote?: boolean): string {
+    const isRemoteHttp = /^https?:\/\//i.test(url);
+    return isRemoteHttp && useProxyForRemote ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
+  }
+
+  private async loadDeck(
+    deck: Deck,
+    url: string,
+    options?: {
+      isHls?: boolean;
+      revokePreviousBlob?: boolean;
+      isBlobUrl?: boolean;
+      useProxyForRemote?: boolean;
+    },
+  ): Promise<void> {
+    if (deck.hls) {
+      deck.hls.destroy();
+      deck.hls = null;
+    }
+    if (deck.blobUrl && options?.revokePreviousBlob !== false) {
+      URL.revokeObjectURL(deck.blobUrl);
+      deck.blobUrl = null;
+    }
+    if (options?.isBlobUrl) {
+      deck.blobUrl = url;
+    }
+    const effectiveUrl = this.resolveEffectiveUrl(url, options?.useProxyForRemote);
+    const isHls = Boolean(options?.isHls || /\.m3u8(\?|$)/i.test(url));
+    if (isHls && Hls.isSupported()) {
+      deck.hls = new Hls({ enableWorker: true });
+      deck.hls.loadSource(effectiveUrl);
+      deck.hls.attachMedia(deck.audio);
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error('HLS load timeout')), 12_000);
+        deck.hls?.once(Hls.Events.MANIFEST_PARSED, () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        deck.hls?.once(Hls.Events.ERROR, (_ev, data) => {
+          if (data.fatal) {
+            clearTimeout(timer);
+            reject(new Error(data.details || 'HLS fatal error'));
+          }
+        });
+      });
+    } else {
+      deck.audio.src = effectiveUrl;
+      deck.audio.load();
+    }
+  }
+
+  /** Preload the next queue track on the standby deck for instant gapless or crossfade transitions. */
+  async preloadNext(
+    key: string,
+    url: string,
+    options?: { isHls?: boolean; isBlobUrl?: boolean; useProxyForRemote?: boolean },
+  ): Promise<boolean> {
+    if (this.swapping || this.crossfading) return false;
+    const deck = this.standby;
+    if (deck.preloadedKey === key) return true;
+    try {
+      this.ensureGraph();
+      await this.loadDeck(deck, url, { ...options, revokePreviousBlob: true });
+      deck.audio.currentTime = 0;
+      deck.audio.volume = this.snapshot.volume;
+      deck.audio.muted = this.snapshot.muted;
+      deck.audio.playbackRate = this.snapshot.playbackRate;
+      if (deck.gainNode && this.ctx) {
+        deck.gainNode.gain.setValueAtTime(0, this.ctx.currentTime);
+      }
+      deck.preloadedKey = key;
+      return true;
+    } catch {
+      deck.preloadedKey = null;
+      return false;
+    }
+  }
+
+  clearPreload() {
+    if (!this.crossfading && !this.swapping && this.standby.preloadedKey) {
+      this.clearDeckMedia(this.standby, true);
+    }
+  }
+
+  private triggerGaplessAdvance() {
+    const incoming = this.standby;
+    const outgoing = this.active;
+    const incomingIdx = this.standbyIdx;
+    if (!this.onCrossfadeAdvanceCallback?.()) {
+      this.patch({ isPlaying: false });
+      this.onEndedCallback?.();
+      return;
+    }
+    if (this.ctx && incoming.gainNode && outgoing.gainNode) {
+      const now = this.ctx.currentTime;
+      incoming.gainNode.gain.setValueAtTime(1, now);
+      outgoing.gainNode.gain.setValueAtTime(0, now);
+    }
+    incoming.audio.playbackRate = this.snapshot.playbackRate;
+    incoming.preloadedKey = null;
+    this.activeIdx = incomingIdx;
+    void incoming.audio.play().catch(() => {});
+    this.clearDeckMedia(outgoing, true);
+    this.patch({ isPlaying: true, currentTimeMs: 0, loading: false, error: null });
+  }
+
+  private triggerCrossfadeToStandby() {
+    if (this.crossfading || !this.standby.preloadedKey) return;
+    const outgoing = this.active;
+    const incoming = this.standby;
+    const incomingIdx = this.standbyIdx;
+    if (!this.onCrossfadeAdvanceCallback?.()) return;
+
+    this.crossfading = true;
+    const fadeSec = Math.max(0.5, this.crossfadeSec);
+    incoming.audio.currentTime = 0;
+    incoming.audio.playbackRate = this.snapshot.playbackRate;
+    incoming.preloadedKey = null;
+
+    if (this.ctx && outgoing.gainNode && incoming.gainNode) {
+      const now = this.ctx.currentTime;
+      outgoing.gainNode.gain.cancelScheduledValues(now);
+      incoming.gainNode.gain.cancelScheduledValues(now);
+      outgoing.gainNode.gain.setValueAtTime(outgoing.gainNode.gain.value, now);
+      outgoing.gainNode.gain.linearRampToValueAtTime(0, now + fadeSec);
+      incoming.gainNode.gain.setValueAtTime(0, now);
+      incoming.gainNode.gain.linearRampToValueAtTime(1, now + fadeSec);
+    }
+
+    this.activeIdx = incomingIdx;
+    void incoming.audio.play().catch(() => {});
+    this.patch({ isPlaying: true, currentTimeMs: 0, loading: false, error: null });
+
+    window.setTimeout(() => {
+      this.clearDeckMedia(outgoing, true);
+      this.crossfading = false;
+    }, Math.round(fadeSec * 1000) + 120);
+  }
+
   async loadAndPlay(
     url: string,
     options?: {
@@ -177,51 +468,35 @@ export class MetroFuseAudioEngine {
       useProxyForRemote?: boolean;
     },
   ) {
+    this.swapGeneration++;
+    this.swapping = false;
+    this.crossfading = false;
     this.ensureGraph();
-    if (this.hls) {
-      this.hls.destroy();
-      this.hls = null;
-    }
-    if (this.currentBlobUrl && options?.revokePreviousBlob !== false) {
-      URL.revokeObjectURL(this.currentBlobUrl);
-      this.currentBlobUrl = null;
-    }
-    if (options?.isBlobUrl) {
-      this.currentBlobUrl = url;
+    this.clearDeckMedia(this.standby, true);
+
+    const deck = this.active;
+    if (this.ctx && deck.gainNode && this.standby.gainNode) {
+      const now = this.ctx.currentTime;
+      deck.gainNode.gain.cancelScheduledValues(now);
+      this.standby.gainNode.gain.cancelScheduledValues(now);
+      deck.gainNode.gain.setValueAtTime(1, now);
+      this.standby.gainNode.gain.setValueAtTime(0, now);
     }
 
     this.patch({
       loading: true,
+      swapping: false,
       error: null,
       currentTimeMs: 0,
       durationMs: options?.durationHintMs ?? 0,
     });
 
-    const isRemoteHttp = /^https?:\/\//i.test(url);
-    const effectiveUrl =
-      isRemoteHttp && options?.useProxyForRemote
-        ? `/api/proxy?url=${encodeURIComponent(url)}`
-        : url;
-
-    const isHls = Boolean(options?.isHls || /\.m3u8(\?|$)/i.test(url));
-    if (isHls && Hls.isSupported()) {
-      this.hls = new Hls({ enableWorker: true });
-      this.hls.loadSource(effectiveUrl);
-      this.hls.attachMedia(this.audio);
-      await new Promise<void>((resolve, reject) => {
-        this.hls?.once(Hls.Events.MANIFEST_PARSED, () => resolve());
-        this.hls?.once(Hls.Events.ERROR, (_ev, data) => {
-          if (data.fatal) reject(new Error(data.details || 'HLS fatal error'));
-        });
-      });
-    } else {
-      this.audio.src = effectiveUrl;
-      this.audio.load();
-    }
-
     try {
-      this.audio.playbackRate = this.snapshot.playbackRate;
-      await this.audio.play();
+      await this.loadDeck(deck, url, options);
+      deck.audio.volume = this.snapshot.volume;
+      deck.audio.muted = this.snapshot.muted;
+      deck.audio.playbackRate = this.snapshot.playbackRate;
+      await deck.audio.play();
       return true;
     } catch (err) {
       this.patch({
@@ -234,91 +509,74 @@ export class MetroFuseAudioEngine {
   }
 
   /**
-   * Seamlessly swaps the playing audio source to a higher-quality URL at the current timestamp.
-   * Preloads metadata in the active element only after verifying a clean load, rolling back on failure.
+   * True dual-deck seamless source upgrade:
+   * - Loads the higher-quality URL directly into the muted standby deck while the active deck keeps playing untouched.
+   * - Seeks standby to the active deck's live timestamp, waits for `canplay` + advancing frames,
+   *   then smoothly crossfades Deck A <-> Deck B over 120ms with ZERO pause, ZERO time dip, and ZERO lyrics glitch!
    */
   async seamlessSwap(
     url: string,
     options?: { isHls?: boolean; durationHintMs?: number; useProxyForRemote?: boolean },
   ): Promise<boolean> {
-    const prevSrc = this.audio.currentSrc || this.audio.src;
-    if (!prevSrc) return false;
+    const outgoing = this.active;
+    const incoming = this.standby;
+    const incomingIdx = this.standbyIdx;
+    if (!outgoing.audio.src && !outgoing.audio.currentSrc) return false;
     const isHls = Boolean(options?.isHls || /\.m3u8(\?|$)/i.test(url));
     if (isHls) return false;
+    if (this.crossfading || this.swapping) return false;
 
-    const resumeSec = this.getPreciseTimeSec();
-    const wasPlaying = !this.audio.paused;
+    const mySwap = ++this.swapGeneration;
+    const wasPlaying = !outgoing.audio.paused;
     const prevRate = this.snapshot.playbackRate;
-    const isRemoteHttp = /^https?:\/\//i.test(url);
-    const effectiveUrl =
-      isRemoteHttp && options?.useProxyForRemote
-        ? `/api/proxy?url=${encodeURIComponent(url)}`
-        : url;
 
-    // Pre-probe the upgraded stream's first bytes via HEAD/Range or temp audio before interrupting current playback.
-    const probe = new Audio();
-    probe.crossOrigin = 'anonymous';
-    probe.preload = 'auto';
-    probe.src = effectiveUrl;
-    const ready = await new Promise<boolean>((resolve) => {
-      const done = (ok: boolean) => {
-        clearTimeout(timer);
-        probe.onloadeddata = null;
-        probe.oncanplay = null;
-        probe.onerror = null;
-        probe.src = '';
-        probe.load();
-        resolve(ok);
-      };
-      const timer = window.setTimeout(() => done(false), 18000);
-      probe.onloadeddata = () => done(true);
-      probe.oncanplay = () => done(true);
-      probe.onerror = () => done(false);
-    });
-    if (!ready) return false;
+    this.ensureGraph();
+    this.swapping = true;
+    this.patch({ swapping: true });
 
-    const targetSec = Math.max(0, this.getPreciseTimeSec() || resumeSec);
-    this.audio.src = effectiveUrl;
-    this.audio.playbackRate = prevRate;
-    const rollback = async () => {
-      this.audio.src = prevSrc;
-      this.audio.load();
-      await new Promise<void>((res) => {
-        const t = window.setTimeout(res, 4000);
-        const done = () => {
-          clearTimeout(t);
-          this.audio.removeEventListener('loadedmetadata', done);
-          this.audio.removeEventListener('error', done);
-          res();
-        };
-        this.audio.addEventListener('loadedmetadata', done, { once: true });
-        this.audio.addEventListener('error', done, { once: true });
-      });
-      if (Number.isFinite(this.audio.duration)) {
-        this.audio.currentTime = Math.min(Math.max(0, this.getPreciseTimeSec() || targetSec), Math.max(0, this.audio.duration - 0.5));
-      } else {
-        this.audio.currentTime = Math.max(0, targetSec);
+    const abortSwap = () => {
+      if (this.swapGeneration === mySwap) {
+        this.clearDeckMedia(incoming, true);
+        if (this.ctx && outgoing.gainNode && incoming.gainNode) {
+          const now = this.ctx.currentTime;
+          outgoing.gainNode.gain.setValueAtTime(1, now);
+          incoming.gainNode.gain.setValueAtTime(0, now);
+        }
+        this.swapping = false;
+        this.patch({ swapping: false });
       }
-      if (wasPlaying) await this.audio.play().catch(() => {});
+      return false;
     };
 
     try {
+      await this.loadDeck(incoming, url, { ...options, revokePreviousBlob: true });
+      if (this.swapGeneration !== mySwap) return false;
+
+      incoming.audio.volume = this.snapshot.volume;
+      incoming.audio.muted = this.snapshot.muted;
+      incoming.audio.playbackRate = prevRate;
+      if (this.ctx && incoming.gainNode) {
+        incoming.gainNode.gain.setValueAtTime(0, this.ctx.currentTime);
+      }
+
+      // Wait for metadata, seek to live position + small head start, then wait for `canplay`
       await new Promise<void>((resolve, reject) => {
-        const timer = window.setTimeout(() => reject(new Error('swap timeout')), 12000);
+        const timer = window.setTimeout(() => reject(new Error('swap prepare timeout')), 18_000);
         let seeked = false;
         const cleanup = () => {
           clearTimeout(timer);
-          this.audio.removeEventListener('loadedmetadata', onMeta);
-          this.audio.removeEventListener('canplay', onCanPlay);
-          this.audio.removeEventListener('error', onErr);
+          incoming.audio.removeEventListener('loadedmetadata', onMeta);
+          incoming.audio.removeEventListener('canplay', onCanPlay);
+          incoming.audio.removeEventListener('error', onErr);
         };
         const onMeta = () => {
           if (seeked) return;
           seeked = true;
-          if (Number.isFinite(this.audio.duration)) {
-            this.audio.currentTime = Math.min(targetSec, Math.max(0, this.audio.duration - 0.5));
+          const liveSec = Math.max(0, outgoing.audio.currentTime || 0) + (wasPlaying ? 0.12 : 0);
+          if (Number.isFinite(incoming.audio.duration)) {
+            incoming.audio.currentTime = Math.min(liveSec, Math.max(0, incoming.audio.duration - 0.5));
           } else {
-            this.audio.currentTime = targetSec;
+            incoming.audio.currentTime = liveSec;
           }
         };
         const onCanPlay = () => {
@@ -327,93 +585,136 @@ export class MetroFuseAudioEngine {
         };
         const onErr = () => {
           cleanup();
-          reject(new Error('swap failed'));
+          reject(new Error('swap load error'));
         };
-        this.audio.addEventListener('loadedmetadata', onMeta, { once: true });
-        this.audio.addEventListener('canplay', onCanPlay, { once: true });
-        this.audio.addEventListener('error', onErr, { once: true });
-        this.audio.load();
+        incoming.audio.addEventListener('loadedmetadata', onMeta, { once: true });
+        incoming.audio.addEventListener('canplay', onCanPlay, { once: true });
+        incoming.audio.addEventListener('error', onErr, { once: true });
       });
+
+      if (this.swapGeneration !== mySwap) return false;
+
       if (wasPlaying) {
-        await this.audio.play();
-        // Watchdog: if the new FLAC stream freezes without advancing, roll back to the previous fast stream.
-        const startPos = this.audio.currentTime;
-        const alive = await new Promise<boolean>((resolve) => {
+        // Align standby deck precisely to outgoing deck's live position before unmuting
+        const targetNow = Math.max(0, outgoing.audio.currentTime || 0);
+        if (Math.abs(incoming.audio.currentTime - targetNow) > 0.25) {
+          incoming.audio.currentTime = Number.isFinite(incoming.audio.duration)
+            ? Math.min(targetNow, Math.max(0, incoming.audio.duration - 0.5))
+            : targetNow;
+        }
+        await incoming.audio.play();
+        // Verify standby actually advances before fading over
+        const startPos = incoming.audio.currentTime;
+        const advancing = await new Promise<boolean>((resolve) => {
           const onTime = () => {
-            if (this.audio.currentTime > startPos + 0.05) {
+            if (incoming.audio.currentTime > startPos + 0.04) {
               cleanup();
               resolve(true);
             }
           };
           const cleanup = () => {
             clearTimeout(timer);
-            this.audio.removeEventListener('timeupdate', onTime);
+            incoming.audio.removeEventListener('timeupdate', onTime);
           };
           const timer = window.setTimeout(() => {
             cleanup();
-            resolve(this.audio.paused || this.audio.currentTime > startPos + 0.05);
-          }, 5000);
-          this.audio.addEventListener('timeupdate', onTime);
+            resolve(incoming.audio.currentTime > startPos + 0.04);
+          }, 4000);
+          incoming.audio.addEventListener('timeupdate', onTime);
         });
-        if (!alive) {
-          await rollback();
-          return false;
+        if (!advancing || this.swapGeneration !== mySwap) return abortSwap();
+      }
+
+      // Micro-crossfade 120ms for completely click-free, zero-stutter handoff
+      if (this.ctx && outgoing.gainNode && incoming.gainNode) {
+        const now = this.ctx.currentTime;
+        const fade = wasPlaying ? 0.12 : 0.01;
+        outgoing.gainNode.gain.cancelScheduledValues(now);
+        incoming.gainNode.gain.cancelScheduledValues(now);
+        outgoing.gainNode.gain.setValueAtTime(1, now);
+        outgoing.gainNode.gain.linearRampToValueAtTime(0, now + fade);
+        incoming.gainNode.gain.setValueAtTime(0, now);
+        incoming.gainNode.gain.linearRampToValueAtTime(1, now + fade);
+        if (wasPlaying) {
+          await new Promise<void>((r) => window.setTimeout(r, Math.round(fade * 1000) + 20));
         }
       }
+
+      if (this.swapGeneration !== mySwap) return abortSwap();
+
+      this.activeIdx = incomingIdx;
+      this.clearDeckMedia(outgoing, true);
+      this.swapping = false;
+      this.patch({
+        swapping: false,
+        currentTimeMs: Math.round((incoming.audio.currentTime || 0) * 1000),
+        durationMs: Number.isFinite(incoming.audio.duration)
+          ? Math.round(incoming.audio.duration * 1000)
+          : this.snapshot.durationMs,
+        isPlaying: !incoming.audio.paused,
+        loading: false,
+      });
       return true;
     } catch {
-      // Roll back cleanly to the previous fast stream so playback never freezes.
-      await rollback();
-      return false;
+      return abortSwap();
     }
   }
 
   async play() {
     this.ensureGraph();
-    if (!this.audio.src) return;
-    await this.audio.play();
+    if (!this.active.audio.src) return;
+    await this.active.audio.play();
   }
 
   pause() {
-    this.audio.pause();
+    this.active.audio.pause();
   }
 
   stop() {
-    this.audio.pause();
-    this.audio.currentTime = 0;
-    this.patch({ isPlaying: false, currentTimeMs: 0 });
+    this.swapGeneration++;
+    this.swapping = false;
+    this.crossfading = false;
+    this.active.audio.pause();
+    this.active.audio.currentTime = 0;
+    this.clearDeckMedia(this.standby, true);
+    this.patch({ isPlaying: false, swapping: false, currentTimeMs: 0 });
   }
 
   seek(timeMs: number) {
     const sec = Math.max(0, timeMs / 1000);
-    if (Number.isFinite(this.audio.duration)) {
-      this.audio.currentTime = Math.min(sec, this.audio.duration);
+    if (Number.isFinite(this.active.audio.duration)) {
+      this.active.audio.currentTime = Math.min(sec, this.active.audio.duration);
     } else {
-      this.audio.currentTime = sec;
+      this.active.audio.currentTime = sec;
     }
-    this.patch({ currentTimeMs: Math.round(this.audio.currentTime * 1000) });
+    this.patch({ currentTimeMs: Math.round(this.active.audio.currentTime * 1000) });
   }
 
   setVolume(volume: number) {
     const clamped = Math.min(1, Math.max(0, volume));
-    this.audio.volume = clamped;
-    this.audio.muted = clamped === 0;
-    this.patch({ volume: clamped, muted: this.audio.muted });
+    this.decks[0].audio.volume = clamped;
+    this.decks[1].audio.volume = clamped;
+    this.decks[0].audio.muted = clamped === 0;
+    this.decks[1].audio.muted = clamped === 0;
+    this.patch({ volume: clamped, muted: clamped === 0 });
   }
 
   getPreciseTimeSec(): number {
-    return Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+    return Number.isFinite(this.active.audio.currentTime) ? this.active.audio.currentTime : 0;
   }
 
   setPlaybackRate(rate: number) {
     const clamped = Math.min(2, Math.max(0.5, Number(rate) || 1));
-    this.audio.playbackRate = clamped;
+    this.decks[0].audio.playbackRate = clamped;
+    this.decks[1].audio.playbackRate = clamped;
     this.patch({ playbackRate: clamped });
   }
 
   toggleMute() {
-    this.audio.muted = !this.audio.muted;
-    this.patch({ muted: this.audio.muted });
+    const next = !this.snapshot.muted;
+    this.decks[0].audio.muted = next;
+    this.decks[1].audio.muted = next;
+    this.patch({ muted: next });
   }
 
   updateMediaSession(
