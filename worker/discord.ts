@@ -43,7 +43,7 @@ export async function handleDiscordRequest(request: Request, env: DiscordEnv) {
   const method = action === 'status' || action === 'callback' ? 'GET' : 'POST';
   if (request.method !== method) return json({ error: 'Method not allowed' }, 405);
   if (method === 'POST' && request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid origin' }, 403);
-  if (!env.DISCORD_SESSIONS || !/^\d{17,20}$/.test(env.DISCORD_CLIENT_ID ?? '') || !env.DISCORD_CLIENT_SECRET) {
+  if (!env.DISCORD_SESSIONS || !/^\d{17,20}$/.test(env.DISCORD_CLIENT_ID ?? '')) {
     return action === 'status' ? json({ available: false, connected: false }) : json({ error: 'Discord is not configured' }, 503);
   }
 
@@ -135,7 +135,7 @@ export class DiscordPresenceSession extends DurableObject<DiscordEnv> {
       method: 'POST',
       body: new URLSearchParams({
         client_id: this.env.DISCORD_CLIENT_ID!,
-        client_secret: this.env.DISCORD_CLIENT_SECRET!,
+        ...(this.env.DISCORD_CLIENT_SECRET ? { client_secret: this.env.DISCORD_CLIENT_SECRET } : {}),
         ...params,
       }),
       signal: AbortSignal.timeout(7000),

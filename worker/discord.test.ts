@@ -13,10 +13,10 @@ const api = origin + '/api/discord/';
 describe('Discord OAuth and headless presence', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('keeps OAuth and presence tokens in the Worker and sends clear for the tab that owns the activity', async () => {
+  it.each([undefined, 'test-secret'])('handles OAuth and clears presence with optional client secret (%s)', async (secret) => {
     const env: DiscordEnv = {
       DISCORD_CLIENT_ID: '123456789012345678',
-      DISCORD_CLIENT_SECRET: 'test-secret',
+      DISCORD_CLIENT_SECRET: secret,
     };
     const data = new Map<string, unknown>();
     const store = {
@@ -32,7 +32,10 @@ describe('Discord OAuth and headless presence', () => {
     const discord = vi.fn(async (input: string, init: RequestInit) => {
       const path = new URL(input).pathname;
       if (path.endsWith('/oauth2/token')) {
-        expect(String(init.body)).toContain('code_verifier=');
+        const form = new URLSearchParams(String(init.body));
+        expect(form.get('code_verifier')).toMatch(/^[\w-]{43}$/);
+        expect(form.get('client_id')).toBe(env.DISCORD_CLIENT_ID);
+        expect(form.get('client_secret')).toBe(secret ?? null);
         return Response.json({ access_token: 'mock-bearer', refresh_token: 'mock-refresh', expires_in: 3600 });
       }
       expect(init.headers).toMatchObject({ Authorization: 'Bearer mock-bearer' });

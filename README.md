@@ -45,7 +45,7 @@ Enable **Apple Music animated covers in Now Playing** under **Settings → Appea
 ## Discord Rich Presence on the web
 
 1. Configure a Discord application with the Social SDK enabled. Register the player URL followed by /api/discord/callback as an OAuth2 redirect. For Pages production, this is https://metrofuse-player.pages.dev/api/discord/callback.
-2. Configure DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET on the Web Player Worker. Keep the secret in a Cloudflare Worker secret or a local .dev.vars file. Deploy the Worker with the DISCORD_SESSIONS binding and v2 migration before serving the new frontend.
+2. The Worker uses the MetroFuse Discord app ID from wrangler.toml. For a public Discord client, keep Public Client enabled on the OAuth2 page. For a confidential client, set DISCORD_CLIENT_SECRET as a Worker secret or in a local .dev.vars file. Deploy the Worker with the DISCORD_SESSIONS binding and v2 migration before serving the new frontend.
 3. Open **Settings → Discord → Connect Discord** and authorize playback sharing. Pause playback or disconnect to remove the activity.
 
 The web player uses Discord's Social SDK OAuth scope and the community-documented [headless presence endpoints](https://docs.discord.foundation/resources/presence#create-headless-session). The Worker holds OAuth and activity tokens. An account or application without access to those endpoints cannot publish presence.
