@@ -120,7 +120,7 @@ export function SettingsOverlay() {
 
               <label className="surface-card">
                 <input type="checkbox" checked={appleCovers} onChange={(event) => setAppleCovers(event.target.checked)} />
-                {' '}Apple Music animated covers in Now Playing
+                {' '}Apple Music animated covers in the player
               </label>
 
               <div className="surface-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>

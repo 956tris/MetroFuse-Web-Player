@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { ChevronUp, Heart, Music2, Radio, Share2, ThumbsDown, Tv } from 'lucide-react';
 import { usePlayer, type DrawerTab } from '../context/PlayerContext';
 import { formatDuration } from '../lib/formatters';
+import { AnimatedAlbumCover } from './AnimatedAlbumCover';
 import { AudioQualityBadge } from './AudioQualityBadge';
 import { PlayerConnectedControls } from './PlayerConnectedControls';
 import { PlayerPrimaryControls } from './PlayerPrimaryControls';
@@ -18,6 +19,9 @@ import { WavySlider } from './WavySlider';
 export function PlayerBar() {
   const {
     currentTrack,
+    nowPlayingOpen,
+    appleCovers,
+    appleCoverUrl,
     engineState,
     shuffle,
     repeat,
@@ -85,6 +89,9 @@ export function PlayerBar() {
               <img src={currentTrack.artworkUrl} alt={currentTrack.title} />
             ) : (
               <Music2 size={22} opacity={0.5} />
+            )}
+            {appleCovers && appleCoverUrl && !nowPlayingOpen && (
+              <AnimatedAlbumCover key={appleCoverUrl} url={appleCoverUrl} playing={engineState.isPlaying} />
             )}
             <span className="bottom-cover-hover">
               <ChevronUp size={20} />

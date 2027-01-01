@@ -340,8 +340,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [radioLoading, setRadioLoading] = useState(false);
 
   const [canvasEnabled, setCanvasEnabledState] = useState<boolean>(initialPrefs.canvasEnabled ?? true);
-  const [appleCovers, setAppleCoversState] = useState(initialPrefs.appleCovers ?? false);
+  const [appleCoversOverride, setAppleCoversState] = useState(initialPrefs.appleCovers);
   const [discordAnimatedCovers, setDiscordAnimatedCoversState] = useState(initialPrefs.discordAnimatedCovers ?? false);
+  const appleCovers = appleCoversOverride ?? discordAnimatedCovers;
   const [cover, setCover] = useState<{ trackId: string; artwork: AppleAlbumArtwork } | null>(null);
   const [discordImage, setDiscordImage] = useState<{ coverUrl: string; url: string } | null>(null);
   const [videoCanvas, setVideoCanvas] = useState<PluginVideoCanvasResult | null>(null);
@@ -390,7 +391,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const {
     status: discordStatus, connected: discordConnected, available: discordAvailable, disconnect: disconnectDiscord,
   } = useDiscordPresence(currentTrack, engineState, presenceImage, settingsOpen);
-  const lookupTrack = currentTrack && ((appleCovers && nowPlayingOpen) || (discordAnimatedCovers && discordConnected))
+  const lookupTrack = currentTrack && (appleCovers || (discordAnimatedCovers && discordConnected))
     ? currentTrack
     : null;
 

@@ -20,8 +20,8 @@ export function AnimatedAlbumCover({ url, playing }: { url: string; playing: boo
       stop();
       setReady(false);
       if (!el || reducedMotion.matches) return;
-      if (el.canPlayType('application/vnd.apple.mpegurl')) el.src = url;
-      else if (Hls.isSupported()) {
+      // Some browsers advertise native HLS support but fail to decode Apple artwork playlists.
+      if (Hls.isSupported()) {
         hls = new Hls({ capLevelToPlayerSize: true, maxBufferLength: 10 });
         hls.on(Hls.Events.ERROR, (_, data) => {
           if (data.fatal) {
@@ -31,6 +31,8 @@ export function AnimatedAlbumCover({ url, playing }: { url: string; playing: boo
         });
         hls.loadSource(url);
         hls.attachMedia(el);
+      } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
+        el.src = url;
       }
     }
     setup();
@@ -43,16 +45,22 @@ export function AnimatedAlbumCover({ url, playing }: { url: string; playing: boo
 
   useEffect(() => {
     const el = video.current;
-    if (!el || !ready) return;
+    if (!el) return;
     const sync = () => {
-      if (playing && !document.hidden) void el.play().catch(() => setReady(false));
+      if (playing && !document.hidden && (el.currentSrc || el.hasAttribute('src'))) {
+        void el.play().catch(() => {});
+      }
       else el.pause();
     };
     sync();
+    el.addEventListener('canplay', sync);
     document.addEventListener('visibilitychange', sync);
-    return () => document.removeEventListener('visibilitychange', sync);
-  }, [playing, ready]);
+    return () => {
+      el.removeEventListener('canplay', sync);
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, [playing, url]);
 
-  return <video ref={video} className="fullscreen-animated-artwork" style={{ visibility: ready ? 'visible' : 'hidden' }}
-    muted loop playsInline aria-hidden="true" onLoadedData={() => setReady(true)} onError={() => setReady(false)} />;
+  return <video ref={video} className="animated-album-cover" style={{ visibility: ready ? 'visible' : 'hidden' }}
+    muted loop playsInline preload="auto" aria-hidden="true" onLoadedData={() => setReady(true)} onError={() => setReady(false)} />;
 }

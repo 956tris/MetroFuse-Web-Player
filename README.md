@@ -40,7 +40,7 @@ Licensed under the [GNU General Public License v3.0](LICENSE).
 
 Update the Spotify and YouTube Music plugins through the marketplace for their current recommendation providers. In **Up Next**, use **Radio** to start recommendations or **Autoplay** to continue beyond the end of the queue.
 
-Enable **Apple Music animated covers in Now Playing** under **Settings → Appearance**. MetroFuse matches the track and album against Apple Music, uses the square editorial loop when available, and keeps a static cover as a fallback.
+Enable **Apple Music animated covers in the player** under **Settings → Appearance** to animate the player bar and Now Playing. If you enable animated covers for Discord, both player views animate by default. You can override the player setting independently. MetroFuse matches the track and album against Apple Music, uses the square editorial loop when available, and keeps a static cover as a fallback.
 
 ## Discord Rich Presence on the web
 

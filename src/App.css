@@ -2617,7 +2617,7 @@
     margin 0.55s var(--spicy-ease);
 }
 
-.fullscreen-animated-artwork {
+.animated-album-cover {
   position: absolute;
   inset: 0;
   width: 100%;
