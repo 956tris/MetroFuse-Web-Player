@@ -5,6 +5,9 @@ import { applyTheme } from '../lib/colorTheme';
 import { generateDemoTracks } from '../lib/demoTracks';
 import { fetchAllMetroFuseLyrics, parseLyrics } from '../lib/lyricsEngine';
 import { pluginRuntime } from '../lib/pluginRuntime';
+import { resolveAppleCover } from '../lib/appleArtwork';
+import { hostDiscordCover } from '../lib/discordArtwork';
+import { useDiscordPresence } from '../lib/discordPresence';
 import { storageDb } from '../lib/storageDb';
 import type {
   AudioFormatInfo,
@@ -21,6 +24,7 @@ import type {
   PluginLogEntry,
   PluginPlaybackVideoResult,
   PluginVideoCanvasResult,
+  RecommendationCursor,
   RepeatMode,
   ThemeMode,
   Track,
@@ -122,13 +126,21 @@ interface PlayerContextValue {
   autoplay: boolean;
   setAutoplay: (v: boolean) => void;
   canStartRadio: (track: Track | null) => boolean;
-  radioContinuation: string | null;
+  radioContinuation: RecommendationCursor | null;
   radioLoading: boolean;
   startRadio: (track: Track) => Promise<void>;
   loadMoreRadio: () => Promise<void>;
   hasVideoCanvasService: boolean;
   videoCanvas: PluginVideoCanvasResult | null;
   canvasEnabled: boolean;
+  appleCovers: boolean;
+  setAppleCovers: (enabled: boolean) => void;
+  appleCoverUrl: string | null;
+  discordPairingCode: string;
+  setDiscordPairingCode: (code: string) => void;
+  discordStatus: string;
+  discordAnimatedCovers: boolean;
+  setDiscordAnimatedCovers: (enabled: boolean) => void;
   setCanvasEnabled: (v: boolean) => void;
   hasVideoService: boolean;
   videoMode: boolean;
@@ -204,6 +216,8 @@ interface SavedPrefs {
   proxyRemoteAudio?: boolean;
   autoplay?: boolean;
   canvasEnabled?: boolean;
+  appleCovers?: boolean;
+  discordAnimatedCovers?: boolean;
   videoMaxHeight?: number;
   eqEnabled?: boolean;
   eqPresetId?: string;
@@ -319,11 +333,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [audioQuality, setAudioQualityState] = useState<AudioQualityPreset>(initialPrefs.audioQuality ?? 'HIGH');
   const [proxyRemoteAudio, setProxyRemoteAudioState] = useState<boolean>(initialPrefs.proxyRemoteAudio ?? true);
   const [autoplay, setAutoplayState] = useState<boolean>(initialPrefs.autoplay ?? true);
-  const [radioContinuation, setRadioContinuation] = useState<string | null>(null);
+  const [radioContinuation, setRadioContinuation] = useState<RecommendationCursor | null>(null);
   const [radioSeedTrack, setRadioSeedTrack] = useState<Track | null>(null);
   const [radioLoading, setRadioLoading] = useState(false);
 
   const [canvasEnabled, setCanvasEnabledState] = useState<boolean>(initialPrefs.canvasEnabled ?? true);
+  const [appleCovers, setAppleCoversState] = useState(initialPrefs.appleCovers ?? false);
+  const [discordAnimatedCovers, setDiscordAnimatedCoversState] = useState(initialPrefs.discordAnimatedCovers ?? false);
+  const [discordPairingCode, setDiscordPairingCode] = useState('');
+  const [cover, setCover] = useState<{ trackId: string; url: string } | null>(null);
+  const [discordImage, setDiscordImage] = useState<{ coverUrl: string; url: string } | null>(null);
   const [videoCanvas, setVideoCanvas] = useState<PluginVideoCanvasResult | null>(null);
   const [videoMode, setVideoModeState] = useState(false);
   const [playbackVideo, setPlaybackVideo] = useState<PluginPlaybackVideoResult | null>(null);
@@ -363,6 +382,38 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const toastTimerRef = useRef<number | null>(null);
 
   const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
+  const appleCoverUrl = cover?.trackId === currentTrack?.id ? cover?.url ?? null : null;
+  const presenceImage = discordAnimatedCovers && discordImage?.coverUrl === appleCoverUrl ? discordImage?.url : undefined;
+  const { status: discordStatus, paired: discordPaired } = useDiscordPresence(discordPairingCode, currentTrack, engineState, presenceImage);
+  const lookupTrack = currentTrack && ((appleCovers && nowPlayingOpen) || (discordAnimatedCovers && discordPaired))
+    ? currentTrack
+    : null;
+
+  useEffect(() => {
+    if (!lookupTrack) return;
+    const controller = new AbortController();
+    void resolveAppleCover(lookupTrack, AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]))
+      .then((url) => {
+        if (!controller.signal.aborted) setCover(url ? { trackId: lookupTrack.id, url } : null);
+      }).catch(() => {});
+    return () => controller.abort();
+  }, [lookupTrack]);
+
+  const convertDiscordCover = Boolean(discordAnimatedCovers && discordPaired && engineState.isPlaying && appleCoverUrl);
+  useEffect(() => {
+    if (!convertDiscordCover || !appleCoverUrl) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]);
+    const upload = () => void hostDiscordCover(appleCoverUrl, signal).then((url) => {
+      if (!signal.aborted) setDiscordImage({ coverUrl: appleCoverUrl, url });
+    }).catch(() => {});
+    const delay = window.setTimeout(upload, 2500);
+    return () => {
+      window.clearTimeout(delay);
+      controller.abort();
+    };
+  }, [convertDiscordCover, appleCoverUrl]);
+
   const queueRef = useRef(queue);
   const queueIndexRef = useRef(queueIndex);
   const tracksRef = useRef(tracks);
@@ -371,6 +422,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const qualityRef = useRef(audioQuality);
   const proxyRef = useRef(proxyRemoteAudio);
   const autoplayRef = useRef(autoplay);
+  const radioRequestRef = useRef<symbol | null>(null);
   const radioContRef = useRef(radioContinuation);
   const radioSeedRef = useRef(radioSeedTrack);
   const playbackGenRef = useRef(0);
@@ -421,6 +473,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const setAutoplay = useCallback((v: boolean) => {
     setAutoplayState(v);
     savePrefs({ autoplay: v });
+  }, []);
+
+  const setAppleCovers = useCallback((enabled: boolean) => {
+    setAppleCoversState(enabled);
+    savePrefs({ appleCovers: enabled });
+  }, []);
+
+  const setDiscordAnimatedCovers = useCallback((enabled: boolean) => {
+    setDiscordAnimatedCoversState(enabled);
+    savePrefs({ discordAnimatedCovers: enabled });
   }, []);
 
   const setCanvasEnabled = useCallback((v: boolean) => {
@@ -480,7 +542,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const canStartRadio = useCallback(
     (track: Track | null) => {
       if (!track) return false;
-      return pluginRuntime.supportsRecommendations(track.pluginId ?? (homeSelection !== 'offline' ? homeSelection : undefined));
+      return pluginRuntime.supportsRecommendations();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [plugins, homeFrontends, homeSelection],
@@ -840,6 +902,71 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         return { ...baseFmt, badgeLabel: formatBadgeLabel(baseFmt) };
       };
 
+      const probeFlacStreamInfo = (
+        url: string,
+        currentFormat: AudioFormatInfo,
+        durationHintMs: number | undefined,
+        bypassProxy: boolean,
+      ) => {
+        if (currentFormat.codec !== 'FLAC') return;
+        if (currentFormat.sampleRateHz && currentFormat.bitDepth && currentFormat.bitrateKbps) return;
+        const effectiveUrl =
+          /^https?:\/\//i.test(url) && !bypassProxy && proxyRef.current
+            ? `/api/proxy?url=${encodeURIComponent(url)}`
+            : url;
+        void (async () => {
+          try {
+            const res = await fetch(effectiveUrl, {
+              headers: { Range: 'bytes=0-63' },
+              mode: 'cors',
+              signal: AbortSignal.timeout(6000),
+            });
+            if (!res.ok || myGen !== playbackGenRef.current) return;
+            const buf = new Uint8Array(await res.arrayBuffer());
+            if (buf.byteLength < 26) return;
+            // Magic "fLaC"
+            if (buf[0] !== 0x66 || buf[1] !== 0x4c || buf[2] !== 0x61 || buf[3] !== 0x43) return;
+            const b10 = buf[18];
+            const b11 = buf[19];
+            const b12 = buf[20];
+            const b13 = buf[21];
+            const sampleRateHz = (b10 << 12) | (b11 << 4) | (b12 >> 4);
+            const bitDepth = (((b12 & 0x01) << 4) | (b13 >> 4)) + 1;
+            const totalSamples =
+              (b13 & 0x0f) * 2 ** 32 +
+              ((buf[22] << 24) >>> 0) +
+              (buf[23] << 16) +
+              (buf[24] << 8) +
+              buf[25];
+            const durSec =
+              sampleRateHz > 0 && totalSamples > 0
+                ? totalSamples / sampleRateHz
+                : durationHintMs && durationHintMs > 0
+                  ? durationHintMs / 1000
+                  : 0;
+            const cr = res.headers.get('content-range') || '';
+            const totalBytes = Number(/\/(\d+)$/.exec(cr)?.[1] || currentFormat.fileSizeBytes || 0);
+            const bitrateKbps =
+              totalBytes > 0 && durSec > 0
+                ? Math.round((totalBytes * 8) / durSec / 1000)
+                : currentFormat.bitrateKbps;
+            const nextFmt: AudioFormatInfo = {
+              ...currentFormat,
+              sampleRateHz: sampleRateHz > 0 ? sampleRateHz : currentFormat.sampleRateHz,
+              bitDepth: bitDepth >= 8 && bitDepth <= 32 ? bitDepth : currentFormat.bitDepth,
+              bitrateKbps,
+              fileSizeBytes: totalBytes > 0 ? totalBytes : currentFormat.fileSizeBytes,
+              hiRes: Boolean((sampleRateHz > 48000) || (bitDepth >= 24)),
+            };
+            nextFmt.badgeLabel = formatBadgeLabel(nextFmt);
+            if (myGen !== playbackGenRef.current) return;
+            setQueue((prev) => prev.map((t) => (t.id === track.id ? { ...t, format: nextFmt } : t)));
+          } catch {
+            // Non-blocking enrichment; leave existing badge untouched on error.
+          }
+        })();
+      };
+
       // Sequential fast-start plan: start on the fastest non-lossless source immediately, then silently upgrade
       // to the #1 higher-quality/lossless source once playback is running (zero parallel resolve racing!).
       const fastPlan = pluginRuntime.getFastStartPlan(track, qualityRef.current);
@@ -886,6 +1013,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         if (ok) {
           played = true;
           playedPluginId = resolved.pluginId;
+          probeFlacStreamInfo(stream.locator, resolvedFormat, resolvedDurationMs, bypassProxy);
           break;
         }
         if (resolved.pluginId) {
@@ -930,6 +1058,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
                 t.id === track.id ? { ...t, format: upFormat, durationMs: upDurationMs || t.durationMs } : t,
               ),
             );
+            probeFlacStreamInfo(upStream.locator, upFormat, upDurationMs, upBypass);
             showToast(`Upgraded to ${upFormat.badgeLabel || 'FLAC'}`);
           })();
         }, 900);
@@ -942,6 +1071,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     async (newTracks: Track[], startIndex = 0) => {
       if (newTracks.length === 0) return;
       const idx = Math.max(0, Math.min(startIndex, newTracks.length - 1));
+      if (newTracks !== queueRef.current) {
+        radioRequestRef.current = null;
+        setRadioLoading(false);
+        setRadioSeedTrack(null);
+        setRadioContinuation(null);
+      }
       setQueue(newTracks);
       setQueueIndex(idx);
       pluginRuntime.emitEvent('queue_changed', { length: newTracks.length, index: idx });
@@ -987,75 +1122,63 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearQueue = useCallback(() => {
+    radioRequestRef.current = null;
+    setRadioLoading(false);
+    setRadioSeedTrack(null);
+    setRadioContinuation(null);
     audioEngine.stop();
     setQueue([]);
     setQueueIndex(-1);
     setLyrics(null);
   }, []);
 
-  const startRadio = useCallback(
-    async (seedTrack: Track) => {
-      setRadioLoading(true);
-      try {
-        const page = await pluginRuntime.fetchRecommendations(seedTrack, { limit: 25 });
-        const seen = new Set<string>([seedTrack.id]);
-        const fresh = page.tracks.filter((t) => {
-          if (seen.has(t.id)) return false;
-          seen.add(t.id);
-          return true;
-        });
-        if (fresh.length === 0) {
-          showToast('No similar tracks found');
-          return;
-        }
-        setRadioSeedTrack(seedTrack);
-        setRadioContinuation(page.continuation);
-        const isAlreadyPlaying = queueRef.current[queueIndexRef.current]?.id === seedTrack.id;
-        if (isAlreadyPlaying) {
-          const idx = queueIndexRef.current;
-          const nextQueue = [...queueRef.current.slice(0, idx + 1), ...fresh];
-          setQueue(nextQueue);
-          showToast(`Queued ${fresh.length} radio tracks`);
-        } else {
-          await playQueue([seedTrack, ...fresh], 0);
-          showToast(`Started radio from "${seedTrack.title}" (${fresh.length} tracks)`);
-        }
-      } catch (err) {
-        console.warn('[radio] startRadio failed:', err);
-        showToast(err instanceof Error ? `Radio failed: ${err.message}` : 'Failed to load recommendations');
-      } finally {
-        setRadioLoading(false);
-      }
-    },
-    [playQueue, showToast],
-  );
-
-  const loadMoreRadio = useCallback(async () => {
-    const seed = radioSeedRef.current ?? queueRef.current[queueIndexRef.current];
-    if (!seed || radioLoading) return;
+  const requestRadio = useCallback(async (seed: Track, continuation: RecommendationCursor | null, limit: number) => {
+    if (radioRequestRef.current) return null;
+    const request = Symbol();
+    radioRequestRef.current = request;
     setRadioLoading(true);
     try {
-      const sameSeed = radioSeedRef.current?.id === seed.id;
-      const page = await pluginRuntime.fetchRecommendations(seed, {
-        continuation: sameSeed ? radioContRef.current : null,
-        limit: 20,
-      });
-      const existing = new Set(queueRef.current.map((t) => t.id));
-      const fresh = page.tracks.filter((t) => !existing.has(t.id));
-      setRadioContinuation(page.continuation);
-      if (fresh.length > 0) {
-        setQueue((prev) => [...prev, ...fresh]);
-        showToast(`Added ${fresh.length} similar tracks`);
-      } else {
-        showToast('No more similar tracks found');
-      }
-    } catch (err) {
-      console.warn('[radio] loadMoreRadio failed:', err);
-      showToast(err instanceof Error ? `Radio failed: ${err.message}` : 'Failed to load more tracks');
+      const page = await pluginRuntime.fetchRecommendations(seed, { continuation, limit });
+      return radioRequestRef.current === request ? page : null;
     } finally {
-      setRadioLoading(false);
+      if (radioRequestRef.current === request) {
+        radioRequestRef.current = null;
+        setRadioLoading(false);
+      }
     }
-  }, [radioLoading, showToast]);
+  }, []);
+
+  const startRadio = useCallback(async (seed: Track) => {
+    const page = await requestRadio(seed, null, 25);
+    if (!page) return;
+    if (page.tracks.length === 0) {
+      showToast('No similar tracks found');
+      return;
+    }
+    const idx = queueIndexRef.current;
+    const current = queueRef.current[idx];
+    if (current?.id === seed.id) {
+      setQueue([...queueRef.current.slice(0, idx + 1), ...page.tracks]);
+      showToast(`Queued ${page.tracks.length} radio tracks`);
+    } else {
+      void playQueue([seed, ...page.tracks], 0);
+    }
+    setRadioSeedTrack(seed);
+    setRadioContinuation(page.continuation);
+  }, [playQueue, requestRadio, showToast]);
+
+  const loadMoreRadio = useCallback(async () => {
+    const seed = radioSeedRef.current;
+    const cursor = radioContRef.current;
+    if (!seed || !cursor) return;
+    const page = await requestRadio(seed, cursor, 25);
+    if (!page) return;
+    const existing = new Set(queueRef.current.map((track) => track.id));
+    const fresh = page.tracks.filter((track) => !existing.has(track.id));
+    setRadioContinuation(page.continuation);
+    setQueue((previous) => [...previous, ...fresh]);
+    showToast(fresh.length ? `Added ${fresh.length} similar tracks` : 'No more similar tracks found on this page');
+  }, [requestRadio, showToast]);
 
   const nextTrack = useCallback(async () => {
     const q = queueRef.current;
@@ -1075,22 +1198,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       if (repeatRef.current === 'all') {
         nextIdx = 0;
       } else if (autoplayRef.current && idx >= 0 && pluginRuntime.supportsRecommendations()) {
-        // Generic plugin-powered Autoplay when reaching the end of the queue
-        const seed = q[idx];
-        const sameSeed = radioSeedRef.current?.id === seed.id;
-        const page = await pluginRuntime.fetchRecommendations(seed, {
-          continuation: sameSeed ? radioContRef.current : null,
-          limit: 15,
-        });
-        const existing = new Set(q.map((t) => t.id));
-        const fresh = page.tracks.filter((t) => !existing.has(t.id));
+        const playback = playbackGenRef.current;
+        const seed = radioContRef.current && radioSeedRef.current ? radioSeedRef.current : q[idx];
+        const page = await requestRadio(seed, radioContRef.current, 25);
+        if (!page || playbackGenRef.current !== playback) return;
+        const latestQueue = queueRef.current;
+        const existing = new Set(latestQueue.map((track) => track.id));
+        const fresh = page.tracks.filter((track) => !existing.has(track.id));
         setRadioSeedTrack(seed);
         setRadioContinuation(page.continuation);
-        if (fresh.length === 0) return;
-        const extended = [...q, ...fresh];
-        setQueue(extended);
-        setQueueIndex(q.length);
-        await startTrackPlayback(fresh[0]);
+        if (fresh.length) setQueue([...latestQueue, ...fresh]);
+        const next = latestQueue[idx + 1] ?? fresh[0];
+        if (!next) return;
+        setQueueIndex(idx + 1);
+        await startTrackPlayback(next);
         return;
       } else {
         return;
@@ -1098,7 +1219,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }
     setQueueIndex(nextIdx);
     await startTrackPlayback(q[nextIdx]);
-  }, [startTrackPlayback]);
+  }, [requestRadio, startTrackPlayback]);
 
   const prevTrack = useCallback(async () => {
     const q = queueRef.current;
@@ -1570,6 +1691,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     videoCanvas,
     canvasEnabled,
     setCanvasEnabled,
+    appleCovers,
+    setAppleCovers,
+    appleCoverUrl,
+    discordPairingCode,
+    setDiscordPairingCode,
+    discordStatus,
+    discordAnimatedCovers,
+    setDiscordAnimatedCovers,
     hasVideoService,
     videoMode,
     setVideoMode,

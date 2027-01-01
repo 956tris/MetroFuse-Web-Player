@@ -36,13 +36,15 @@ export function AudioQualityBadge({ format, fallbackLabel }: AudioQualityBadgePr
     .filter(Boolean)
     .join('\n');
 
-  const compactSource = format?.sourceLabel
+  const rawCompactSource = format?.sourceLabel
     ? format.sourceLabel
         .replace(/^metrofuse\s+/i, '')
         .replace(/\s+extension$/i, '')
         .replace(/\s+music$/i, '')
         .trim()
     : null;
+  const compactSource =
+    rawCompactSource && rawCompactSource.toLowerCase() !== codec.toLowerCase() ? rawCompactSource : null;
 
   const bars = [0.45, 0.9, 0.65, 0.35];
 
