@@ -263,13 +263,15 @@ export class MetroFuseAudioEngine {
     const ready = await new Promise<boolean>((resolve) => {
       const done = (ok: boolean) => {
         clearTimeout(timer);
+        probe.onloadeddata = null;
         probe.oncanplay = null;
         probe.onerror = null;
         probe.src = '';
         probe.load();
         resolve(ok);
       };
-      const timer = window.setTimeout(() => done(false), 6000);
+      const timer = window.setTimeout(() => done(false), 18000);
+      probe.onloadeddata = () => done(true);
       probe.oncanplay = () => done(true);
       probe.onerror = () => done(false);
     });
