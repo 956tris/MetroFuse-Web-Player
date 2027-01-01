@@ -1,3 +1,4 @@
+import Hls from 'hls.js';
 import { AnimatedAlbumCover } from './AnimatedAlbumCover';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -154,7 +155,7 @@ export function NowPlayingOverlay() {
   const kawarpRef = useRef<KawarpInstance | null>(null);
   const coverSuspendedRef = useRef(false);
   const currentVideoElRef = useRef<HTMLVideoElement | null>(null);
-  const layersRef = useRef<Array<{ el: HTMLDivElement; ownedUrl?: string }>>([]);
+  const layersRef = useRef<Array<{ el: HTMLDivElement; ownedUrl?: string; hls?: Hls }>>([]);
   const generationRef = useRef(0);
   const retryCountRef = useRef(0);
   const retryTimerRef = useRef<number | null>(null);
@@ -204,7 +205,10 @@ export function NowPlayingOverlay() {
     return () => window.removeEventListener('keydown', onEsc);
   }, [nowPlayingOpen, handleClose]);
 
-  const releaseLayer = useCallback((layer: { el: HTMLDivElement; ownedUrl?: string }) => {
+  const releaseLayer = useCallback((layer: { el: HTMLDivElement; ownedUrl?: string; hls?: Hls }) => {
+    if (layer.hls) {
+      try { layer.hls.destroy(); } catch {}
+    }
     const vid = layer.el.querySelector('video');
     if (vid) {
       vid.pause();
@@ -444,15 +448,143 @@ export function NowPlayingOverlay() {
 
     void loadKawarpCover();
 
-    // 2. Load Spotify Canvas video directly from IndiaChrome's canvas-relay worker (0 Worker quota cost!)
+    // 2. Load Apple Animated Cover (HLS/MP4) OR Spotify Canvas into the exact same large feathered Spicy stage!
+    const promoteStageLayer = async (
+      layerEl: HTMLDivElement,
+      vid: HTMLVideoElement,
+      layerRec: { el: HTMLDivElement; ownedUrl?: string; hls?: Hls },
+      randomStart: boolean,
+    ) => {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = window.setTimeout(() => done(new Error('Canvas frame timeout')), 12_000);
+        const done = (err?: Error) => {
+          window.clearTimeout(timeout);
+          vid.removeEventListener('loadeddata', onLoad);
+          vid.removeEventListener('error', onErr);
+          if (err) reject(err);
+          else resolve();
+        };
+        const onLoad = () => done();
+        const onErr = () => done(new Error('Canvas media failed'));
+        vid.addEventListener('loadeddata', onLoad);
+        vid.addEventListener('error', onErr);
+      });
+
+      if (gen !== generationRef.current) {
+        releaseLayer(layerRec);
+        return;
+      }
+
+      if (randomStart && Number.isFinite(vid.duration) && vid.duration > 1) {
+        await new Promise<void>((resolve) => {
+          const t = window.setTimeout(resolve, 1200);
+          const onSeeked = () => {
+            window.clearTimeout(t);
+            vid.removeEventListener('seeked', onSeeked);
+            resolve();
+          };
+          vid.addEventListener('seeked', onSeeked);
+          vid.currentTime = Math.random() * Math.max(0, vid.duration - 0.5);
+        });
+        if (gen !== generationRef.current) {
+          releaseLayer(layerRec);
+          return;
+        }
+      }
+
+      for (const prev of layersRef.current) {
+        if (prev !== layerRec) {
+          prev.el.classList.remove('current');
+          prev.el.classList.add('leaving');
+          prev.el.querySelector('video')?.pause();
+        }
+      }
+
+      const animateEls = [trackTextRef.current, progressRef.current].filter(Boolean) as HTMLElement[];
+      const beforeRects = animateEls.map((el) => el.getBoundingClientRect());
+
+      currentVideoElRef.current = vid;
+      motionRef.current.primed = false;
+      motionRef.current.lastVideoTime = -1;
+      setHasCanvasVideo(true);
+
+      if (isPlayingRef.current) {
+        void vid.play().catch(() => {});
+      }
+
+      requestAnimationFrame(() => {
+        if (gen !== generationRef.current) return;
+        layerEl.classList.add('current');
+        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          animateEls.forEach((el, idx) => {
+            const after = el.getBoundingClientRect();
+            const before = beforeRects[idx];
+            const dx = before.x - after.x;
+            const dy = before.y - after.y;
+            if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+              el.animate(
+                [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0px, 0px)' }],
+                { duration: 600, easing: 'cubic-bezier(.23,1,.32,1)' },
+              );
+            }
+          });
+        }
+      });
+
+      if (fadeTimerRef.current) window.clearTimeout(fadeTimerRef.current);
+      fadeTimerRef.current = window.setTimeout(() => {
+        if (gen !== generationRef.current) return;
+        for (const prev of [...layersRef.current]) {
+          if (prev !== layerRec) releaseLayer(prev);
+        }
+        coverSuspendedRef.current = true;
+        syncCoverAnimation();
+      }, 900);
+    };
+
+    const loadAppleStageCanvas = async (coverUrl: string): Promise<boolean> => {
+      const layerEl = document.createElement('div');
+      layerEl.className = 'spicy-video-layer';
+      const vid = document.createElement('video');
+      vid.crossOrigin = 'anonymous';
+      vid.muted = true;
+      vid.loop = true;
+      vid.playsInline = true;
+      vid.preload = 'auto';
+      vid.disablePictureInPicture = true;
+      vid.tabIndex = -1;
+      layerEl.appendChild(vid);
+      stageFrame.appendChild(layerEl);
+
+      const layerRec: { el: HTMLDivElement; ownedUrl?: string; hls?: Hls } = { el: layerEl };
+      layersRef.current.push(layerRec);
+
+      try {
+        const isHls = /\.m3u8(\?|$)/i.test(coverUrl);
+        if (isHls && Hls.isSupported()) {
+          const hls = new Hls({ enableWorker: true, maxBufferLength: 10 });
+          layerRec.hls = hls;
+          hls.loadSource(coverUrl);
+          hls.attachMedia(vid);
+        } else {
+          vid.src = coverUrl;
+        }
+        await promoteStageLayer(layerEl, vid, layerRec, false);
+        return true;
+      } catch {
+        releaseLayer(layerRec);
+        return false;
+      }
+    };
+
     const loadSpotifyCanvas = async () => {
       if (!canvasImmersive) {
         clearAllCanvasVideos();
         return;
       }
       if (appleCovers && appleCoverUrl) {
-        showCoverFallback();
-        return;
+        const ok = await loadAppleStageCanvas(appleCoverUrl);
+        if (ok || gen !== generationRef.current) return;
       }
       try {
         const resolved = await fetchSpotifyRelayCanvas(currentTrack, abortCtrl.signal);
@@ -480,96 +612,10 @@ export function NowPlayingOverlay() {
         layerEl.appendChild(vid);
         stageFrame.appendChild(layerEl);
 
-        const layerRec = { el: layerEl, ownedUrl };
+        const layerRec: { el: HTMLDivElement; ownedUrl?: string; hls?: Hls } = { el: layerEl, ownedUrl };
         layersRef.current.push(layerRec);
 
-        await new Promise<void>((resolve, reject) => {
-          const timeout = window.setTimeout(() => done(new Error('Canvas frame timeout')), 12_000);
-          const done = (err?: Error) => {
-            window.clearTimeout(timeout);
-            vid.removeEventListener('loadeddata', onLoad);
-            vid.removeEventListener('error', onErr);
-            if (err) reject(err);
-            else resolve();
-          };
-          const onLoad = () => done();
-          const onErr = () => done(new Error('Canvas media failed'));
-          vid.addEventListener('loadeddata', onLoad);
-          vid.addEventListener('error', onErr);
-        });
-
-        if (gen !== generationRef.current) {
-          releaseLayer(layerRec);
-          return;
-        }
-
-        if (resolved.type === 'VIDEO_LOOPING_RANDOM' && Number.isFinite(vid.duration) && vid.duration > 1) {
-          await new Promise<void>((resolve) => {
-            const t = window.setTimeout(resolve, 1200);
-            const onSeeked = () => {
-              window.clearTimeout(t);
-              vid.removeEventListener('seeked', onSeeked);
-              resolve();
-            };
-            vid.addEventListener('seeked', onSeeked);
-            vid.currentTime = Math.random() * Math.max(0, vid.duration - 0.5);
-          });
-          if (gen !== generationRef.current) {
-            releaseLayer(layerRec);
-            return;
-          }
-        }
-
-        // Crossfade old layer out -> new layer in
-        for (const prev of layersRef.current) {
-          if (prev !== layerRec) {
-            prev.el.classList.remove('current');
-            prev.el.classList.add('leaving');
-            prev.el.querySelector('video')?.pause();
-          }
-        }
-
-        // Smooth FLIP glide on track title & WavySlider when transitioning into Canvas mode
-        const animateEls = [trackTextRef.current, progressRef.current].filter(Boolean) as HTMLElement[];
-        const beforeRects = animateEls.map((el) => el.getBoundingClientRect());
-
-        currentVideoElRef.current = vid;
-        motionRef.current.primed = false;
-        motionRef.current.lastVideoTime = -1;
-        setHasCanvasVideo(true);
-
-        if (isPlayingRef.current) {
-          void vid.play().catch(() => {});
-        }
-
-        requestAnimationFrame(() => {
-          if (gen !== generationRef.current) return;
-          layerEl.classList.add('current');
-          if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-            animateEls.forEach((el, idx) => {
-              const after = el.getBoundingClientRect();
-              const before = beforeRects[idx];
-              const dx = before.x - after.x;
-              const dy = before.y - after.y;
-              if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-                el.animate(
-                  [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0px, 0px)' }],
-                  { duration: 600, easing: 'cubic-bezier(.23,1,.32,1)' },
-                );
-              }
-            });
-          }
-        });
-
-        if (fadeTimerRef.current) window.clearTimeout(fadeTimerRef.current);
-        fadeTimerRef.current = window.setTimeout(() => {
-          if (gen !== generationRef.current) return;
-          for (const prev of [...layersRef.current]) {
-            if (prev !== layerRec) releaseLayer(prev);
-          }
-          coverSuspendedRef.current = true;
-          syncCoverAnimation();
-        }, 900);
+        await promoteStageLayer(layerEl, vid, layerRec, resolved.type === 'VIDEO_LOOPING_RANDOM');
       } catch {
         if (gen !== generationRef.current || abortCtrl.signal.aborted) return;
         showCoverFallback();
@@ -858,7 +904,7 @@ export function NowPlayingOverlay() {
                   <Music2 size={72} opacity={0.4} />
                 </div>
               )}
-              {appleCovers && appleCoverUrl && (
+              {appleCovers && appleCoverUrl && !canvasActive && (
                 <AnimatedAlbumCover key={appleCoverUrl} url={appleCoverUrl} playing={engineState.isPlaying} />
               )}
             </div>
