@@ -785,7 +785,7 @@ export class MetroFusePluginRuntime {
 
   async fetchRecommendations(
     track: Track,
-    options?: { continuation?: RecommendationCursor | null; limit?: number; pluginId?: string },
+    options?: { continuation?: RecommendationCursor | null; limit?: number },
   ): Promise<RecommendationsPageResult> {
     const cursor = options?.continuation;
     const owner = track.pluginId;
@@ -800,8 +800,7 @@ export class MetroFusePluginRuntime {
     };
 
     for (const [pluginId, st] of entries) {
-      const requestedPlugin = cursor?.pluginId ?? options?.pluginId;
-      if (requestedPlugin && pluginId !== requestedPlugin) continue;
+      if (cursor && pluginId !== cursor.pluginId) continue;
       for (const [catalogId, handlers] of st.catalogProviders) {
         if (cursor && catalogId !== cursor.catalogId) continue;
         if (typeof handlers.recommendations !== 'function') continue;

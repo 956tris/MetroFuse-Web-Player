@@ -21,7 +21,7 @@ export function SearchView() {
     globalSearchQuery,
     setGlobalSearchQuery,
     playTrack,
-    playSearchTrack,
+    playQueue,
     openCollection,
     addToQueue,
     canStartRadio,
@@ -220,7 +220,7 @@ export function SearchView() {
                   <div
                     key={`${track.id}-${idx}`}
                     className="track-row"
-                    onClick={() => void playSearchTrack(track)}
+                    onClick={() => void playQueue([track])}
                   >
                     <span className="mono hide-mobile" style={{ textAlign: 'center', opacity: 0.7 }}>
                       {idx + 1}

@@ -109,7 +109,6 @@ interface PlayerContextValue {
   setAudioQuality: (preset: AudioQualityPreset) => void;
   setProxyRemoteAudio: (v: boolean) => void;
   playTrack: (track: Track, newQueue?: Track[]) => Promise<void>;
-  playSearchTrack: (track: Track) => Promise<void>;
   playQueue: (tracks: Track[], startIndex?: number) => Promise<void>;
   addToQueue: (tracks: Track[]) => void;
   removeFromQueue: (index: number) => void;
@@ -336,6 +335,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [audioQuality, setAudioQualityState] = useState<AudioQualityPreset>(initialPrefs.audioQuality ?? 'HIGH');
   const [proxyRemoteAudio, setProxyRemoteAudioState] = useState<boolean>(initialPrefs.proxyRemoteAudio ?? true);
   const [autoplay, setAutoplayState] = useState<boolean>(initialPrefs.autoplay ?? true);
+  const [startedTrackId, setStartedTrackId] = useState<string | null>(null);
   const [radioContinuation, setRadioContinuation] = useState<RecommendationCursor | null>(null);
   const [radioSeedTrack, setRadioSeedTrack] = useState<Track | null>(null);
   const [radioLoading, setRadioLoading] = useState(false);
@@ -436,6 +436,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const proxyRef = useRef(proxyRemoteAudio);
   const autoplayRef = useRef(autoplay);
   const radioRequestRef = useRef<symbol | null>(null);
+  const autoplaySeedRef = useRef<{ trackId: string } | null>(null);
   const radioContRef = useRef(radioContinuation);
   const radioSeedRef = useRef(radioSeedTrack);
   const playbackGenRef = useRef(0);
@@ -823,6 +824,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   const startTrackPlayback = useCallback(
     async (track: Track) => {
+      const myGen = ++playbackGenRef.current;
+      setStartedTrackId(null);
+      if (upgradeTimerRef.current) {
+        window.clearTimeout(upgradeTimerRef.current);
+        upgradeTimerRef.current = null;
+      }
       pluginRuntime.emitEvent('track_changed', {
         id: track.id,
         title: track.title,
@@ -851,31 +858,28 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
       if (track.source === 'local' || track.source === 'demo') {
         const blob = await storageDb.getAudioBlob(track.id);
+        if (myGen !== playbackGenRef.current) return;
         if (!blob) {
           showToast(`Audio file missing from storage for "${track.title}"`);
           return;
         }
         const blobUrl = URL.createObjectURL(blob);
-        await audioEngine.loadAndPlay(blobUrl, {
+        const played = await audioEngine.loadAndPlay(blobUrl, {
           isBlobUrl: true,
           durationHintMs: track.durationMs,
         });
+        if (played && myGen === playbackGenRef.current) setStartedTrackId(track.id);
         return;
       }
 
       if (track.streamUrl) {
-        await audioEngine.loadAndPlay(track.streamUrl, {
+        const played = await audioEngine.loadAndPlay(track.streamUrl, {
           isHls: track.transport === 'HLS',
           durationHintMs: track.durationMs,
           useProxyForRemote: proxyRef.current,
         });
+        if (played && myGen === playbackGenRef.current) setStartedTrackId(track.id);
         return;
-      }
-
-      const myGen = ++playbackGenRef.current;
-      if (upgradeTimerRef.current) {
-        window.clearTimeout(upgradeTimerRef.current);
-        upgradeTimerRef.current = null;
       }
 
       const toAudioFormat = (
@@ -1025,6 +1029,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         if (myGen !== playbackGenRef.current) return;
         if (ok) {
           played = true;
+          setStartedTrackId(track.id);
           playedPluginId = resolved.pluginId;
           probeFlacStreamInfo(stream.locator, resolvedFormat, resolvedDurationMs, bypassProxy);
           break;
@@ -1086,6 +1091,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       const idx = Math.max(0, Math.min(startIndex, newTracks.length - 1));
       if (newTracks !== queueRef.current) {
         radioRequestRef.current = null;
+        autoplaySeedRef.current = null;
         setRadioLoading(false);
         setRadioSeedTrack(null);
         setRadioContinuation(null);
@@ -1135,7 +1141,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearQueue = useCallback(() => {
+    playbackGenRef.current++;
+    setStartedTrackId(null);
     radioRequestRef.current = null;
+    autoplaySeedRef.current = null;
     setRadioLoading(false);
     setRadioSeedTrack(null);
     setRadioContinuation(null);
@@ -1145,13 +1154,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setLyrics(null);
   }, []);
 
-  const requestRadio = useCallback(async (seed: Track, continuation: RecommendationCursor | null, limit: number, pluginId?: string) => {
+  const requestRadio = useCallback(async (seed: Track, continuation: RecommendationCursor | null, limit: number) => {
     if (radioRequestRef.current) return null;
     const request = Symbol();
     radioRequestRef.current = request;
     setRadioLoading(true);
     try {
-      const page = await pluginRuntime.fetchRecommendations(seed, { continuation, limit, pluginId });
+      const page = await pluginRuntime.fetchRecommendations(seed, { continuation, limit });
       return radioRequestRef.current === request ? page : null;
     } finally {
       if (radioRequestRef.current === request) {
@@ -1161,23 +1170,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const playSearchTrack = useCallback(async (track: Track) => {
-    const playback = playQueue([track]);
-    const generation = playbackGenRef.current;
-    if (!autoplayRef.current || !track.pluginId || !pluginRuntime.supportsRecommendations(track.pluginId)) {
-      await playback;
-      return;
-    }
-
-    const [page] = await Promise.all([requestRadio(track, null, 25, track.pluginId), playback]);
-    if (!page?.tracks.length || playbackGenRef.current !== generation ||
-        queueRef.current.length !== 1 || queueRef.current[0].id !== track.id || !autoplayRef.current) return;
-    setQueue((previous) => previous.length === 1 && previous[0].id === track.id ? [...previous, ...page.tracks] : previous);
-    setRadioSeedTrack(track);
-    setRadioContinuation(page.continuation);
-  }, [playQueue, requestRadio]);
-
   const startRadio = useCallback(async (seed: Track) => {
+    autoplaySeedRef.current = { trackId: seed.id };
     const page = await requestRadio(seed, null, 25);
     if (!page) return;
     if (page.tracks.length === 0) {
@@ -1195,6 +1189,35 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setRadioSeedTrack(seed);
     setRadioContinuation(page.continuation);
   }, [playQueue, requestRadio, showToast]);
+
+  useEffect(() => {
+    const seed = queue[0];
+    if (!autoplay || !engineState.isPlaying || queue.length !== 1 || seed.id !== startedTrackId ||
+        radioRequestRef.current || autoplaySeedRef.current?.trackId === seed.id || !canStartRadio(seed)) return;
+
+    const attempt = { trackId: seed.id };
+    autoplaySeedRef.current = attempt;
+    const generation = playbackGenRef.current;
+    const canFill = () => {
+      const latest = queueRef.current;
+      return autoplayRef.current && autoplaySeedRef.current === attempt && playbackGenRef.current === generation &&
+        latest.length === 1 && latest[0].id === seed.id;
+    };
+    async function fill(retry = true) {
+      const page = await requestRadio(seed, null, 25);
+      if (!canFill()) return;
+      if (!page?.tracks.length) {
+        if (retry) window.setTimeout(() => {
+          if (canFill() && audioEngine.getSnapshot().isPlaying && !radioRequestRef.current) void fill(false);
+        }, 3000);
+        return;
+      }
+      setQueue((previous) => previous.length === 1 && previous[0].id === seed.id ? [...previous, ...page.tracks] : previous);
+      setRadioSeedTrack(seed);
+      setRadioContinuation(page.continuation);
+    }
+    void fill();
+  }, [autoplay, canStartRadio, engineState.isPlaying, queue, radioLoading, requestRadio, startedTrackId]);
 
   const loadMoreRadio = useCallback(async () => {
     const seed = radioSeedRef.current;
@@ -1695,7 +1718,6 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setAudioQuality,
     setProxyRemoteAudio,
     playTrack,
-    playSearchTrack,
     playQueue,
     addToQueue,
     removeFromQueue,
