@@ -15,6 +15,7 @@ import { usePlayer } from '../context/PlayerContext';
 import { pluginRuntime } from '../lib/pluginRuntime';
 import type { AppInterface } from '../lib/appInterface';
 import type { HomeShelfItem } from '../types/models';
+import { ReferenceShelf } from './ReferenceShelf';
 
 /**
  * Mirrors MetroFuse Desktop `HomeScreen.kt`:
@@ -197,7 +198,9 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
             .filter((t): t is NonNullable<typeof t> => Boolean(t));
 
           return (
-            <section className={isEditorial ? 'catalog-shelf is-editorial' : 'catalog-shelf'} key={`${shelf.pluginId}-${shelf.title}-${idx}`} style={{ marginBottom: 26 }}>
+            <section className={isEditorial ? 'catalog-shelf is-editorial' : 'catalog-shelf'}
+              data-testid={appInterface === 'metroflow' ? 'component-shelf' : undefined}
+              key={`${shelf.pluginId}-${shelf.title}-${idx}`} style={{ marginBottom: 26 }}>
               <div className="section-bar">
                 <h2 className="section-heading">{shelf.title}</h2>
                 {shelfTracks.length > 0 && (
@@ -235,7 +238,7 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
                   })}
                 </div>
               ) : (
-                <div className="card-grid">
+                <ReferenceShelf appInterface={appInterface}>
                   {shelf.items.slice(0, 16).map((item, i) => {
                     const title =
                       item.track?.title || item.album?.title || item.artist?.name || item.playlist?.title || 'Item';
@@ -278,7 +281,7 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
                       </div>
                     );
                   })}
-                </div>
+                </ReferenceShelf>
               )}
             </section>
           );
@@ -380,7 +383,7 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
         </section>
       )}
 
-      <section>
+      <section data-testid={appInterface === 'metroflow' ? 'component-shelf' : undefined}>
         <div className="section-bar">
           <h2 className="section-heading">{appInterface === 'default' ? 'Quick picks' : 'Recently Added'}</h2>
           <div style={{ display: 'flex', gap: 6 }}>
@@ -399,7 +402,7 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
           </div>
         </div>
 
-        <div className="card-grid">
+        <ReferenceShelf appInterface={appInterface}>
           {tracks.slice(0, 12).map((track) => (
             <div
               key={track.id}
@@ -426,7 +429,7 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
               <div className="card-meta">{track.artist}</div>
             </div>
           ))}
-        </div>
+        </ReferenceShelf>
       </section>
 
       {likedTracks.length > 0 && (
@@ -437,7 +440,7 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
               Play all
             </button>
           </div>
-          <div className="card-grid">
+          <ReferenceShelf appInterface={appInterface}>
             {likedTracks.slice(0, 8).map((track) => (
               <div
                 key={track.id}
@@ -457,7 +460,7 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
                 <div className="card-meta">{track.artist}</div>
               </div>
             ))}
-          </div>
+          </ReferenceShelf>
         </section>
       )}
     </div>

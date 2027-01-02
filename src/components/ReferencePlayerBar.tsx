@@ -25,10 +25,14 @@ export function ReferencePlayerBar({ appInterface, expanded = false, panel, clos
     else player.setDrawerTab(next);
   };
   const expand = () => player.openNowPlayingFromRect(cover.current?.getBoundingClientRect() ?? null);
+  const PlayerElement = expanded ? 'footer' : appleLayout ? 'div' : 'aside';
+  const sourceClass = expanded ? '' : appleLayout
+    ? ' chrome-player svelte-3m7vi0'
+    : ' dhrE1Mg11rVzWEJ5Xy84';
 
   return (
-    <footer className="desktop-bottom-player reference-player" aria-label="Playback">
-      <div className="reference-track">
+    <PlayerElement className={'desktop-bottom-player reference-player' + sourceClass} role="contentinfo" aria-label="Playback">
+      <div className={'reference-track' + (appleLayout ? ' chrome-player__lcd' : ' GT3btISbKLXrhHILRLON')}>
         {track && (
           <>
             {expanded ? (
@@ -58,7 +62,8 @@ export function ReferencePlayerBar({ appInterface, expanded = false, panel, clos
           </>
         )}
       </div>
-      <div className="reference-transport" role="group" aria-label="Transport">
+      <div className={'reference-transport' + (appleLayout ? ' chrome-player__playback-controls' : ' Fv_NJY1uLWlqyJ8IKpAP')}
+        role="group" aria-label="Transport">
         <button type="button" className="reference-icon reference-secondary" aria-label="Shuffle"
           aria-pressed={shuffle} disabled={!track} onClick={player.toggleShuffle}>
           <ReferenceGlyph appInterface={appInterface} name="shuffle" />
@@ -92,7 +97,7 @@ export function ReferencePlayerBar({ appInterface, expanded = false, panel, clos
           <span>{expanded && appleLayout ? '−' + formatDuration(Math.max(0, duration - audio.currentTimeMs)) : formatDuration(duration)}</span>
         </div>
       )}
-      <div className="reference-player-actions">
+      <div className={'reference-player-actions' + (appleLayout ? '' : ' _rXd41iaM5t1x5IDLxCJ')}>
         <button type="button" className="reference-icon reference-secondary" aria-label="Lyrics"
           disabled={!track} aria-pressed={visiblePanel === 'lyrics'} onClick={() => togglePanel('lyrics')}>
           <ReferenceGlyph appInterface={appInterface} name={visiblePanel === 'lyrics' ? 'lyrics-active' : 'lyrics'} />
@@ -117,6 +122,6 @@ export function ReferencePlayerBar({ appInterface, expanded = false, panel, clos
           </button>
         )}
       </div>
-    </footer>
+    </PlayerElement>
   );
 }

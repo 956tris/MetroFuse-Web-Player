@@ -1,0 +1,64 @@
+/* Shelf structure and layout declarations from music.apple.com/us/new. */
+[data-interface='roselight'] .shelf-grid__list.svelte-wjbupy {
+  --grid-xsmall: 2.35;
+  --grid-column-gap-xsmall: 16px;
+  --grid-row-gap-xsmall: 0px;
+  --grid-rows: 1;
+  list-style: none;
+  display: grid;
+  grid-auto-flow: column;
+  margin-right: 0;
+  margin-left: 0;
+  padding-right: 0;
+  padding-left: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin-top: calc(var(--override-shelf-overflow-bleed-top, var(--overflowBleedTop, 15px)) * -1);
+  padding-top: var(--override-shelf-overflow-bleed-top, var(--overflowBleedTop, 15px));
+  margin-bottom: calc(var(--override-shelf-overflow-bleed-bottom, var(--overflowBleedBottom, 15px)) * -1);
+  padding-bottom: var(--override-shelf-overflow-bleed-bottom, var(--overflowBleedBottom, 15px));
+  align-items: stretch;
+  grid-auto-columns: var(--grid-max-content-xsmall, calc((100% - ((-1 + var(--grid-xsmall)) * var(--grid-column-gap-xsmall))) / var(--grid-xsmall)));
+  grid-template-rows: repeat(var(--grid-rows), max-content);
+  column-gap: var(--grid-column-gap-xsmall);
+  row-gap: var(--grid-row-gap-xsmall);
+  scroll-snap-type: x proximity;
+}
+
+[data-interface='roselight'] .shelf-grid__list-item { min-width: 0; scroll-snap-align: start; }
+
+/* Component shelf and horizontal card rail from the public Spotify Home. */
+[data-interface='metroflow'] [data-testid='component-shelf'] { min-width: 0; }
+[data-interface='metroflow'] .W7ETd1fZHm0MV0Jqtjeu {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(132px, 1fr);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+[data-interface='metroflow'] .W7ETd1fZHm0MV0Jqtjeu .media-card { height: 100%; }
+
+@media (min-width: 821px) {
+  [data-interface='roselight'] .shelf-grid__list.svelte-wjbupy { --grid-xsmall: 6; --grid-column-gap-xsmall: 20px; }
+  [data-interface='roselight'] .is-editorial .shelf-grid__list { --grid-xsmall: 2; }
+  [data-interface='roselight'] .is-editorial .shelf-grid__list .card-art-wrap { aspect-ratio: 16 / 9; }
+  [data-interface='metroflow'] .W7ETd1fZHm0MV0Jqtjeu { grid-auto-columns: minmax(144px, calc(100% / 6)); }
+
+  /* Active playback bars. The signed-out Spotify promotion is omitted. */
+  [data-interface='roselight'] .chrome-player.svelte-3m7vi0 {
+    width: calc(100% - 40px);
+    height: 56px;
+    max-width: 668px;
+    padding-left: 16px;
+    padding-right: 16px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    border-radius: 1000px;
+    position: relative;
+    margin: 10px auto;
+  }
+  [data-interface='roselight'] .chrome-player .reference-volume { width: 54px; }
+  [data-interface='metroflow'] .dhrE1Mg11rVzWEJ5Xy84 {
+    height: 72px;
+    grid-template-columns: minmax(180px, 3fr) minmax(0, 4fr) minmax(180px, 3fr);
+  }
+}

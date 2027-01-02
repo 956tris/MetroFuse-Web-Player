@@ -450,23 +450,6 @@
     padding: 32px 40px 36px;
   }
 
-  [data-interface='roselight'] .catalog-shelf.is-editorial .card-grid {
-    grid-auto-flow: column;
-    grid-auto-columns: calc((100% - 20px) / 2);
-    grid-template-columns: none;
-    gap: 20px;
-    overflow-x: auto;
-    scroll-snap-type: x proximity;
-  }
-
-  [data-interface='roselight'] .catalog-shelf.is-editorial .media-card {
-    scroll-snap-align: start;
-  }
-
-  [data-interface='roselight'] .catalog-shelf.is-editorial .card-art-wrap {
-    aspect-ratio: 16 / 9;
-  }
-
   [data-interface='metroflow'] .desktop-body {
     gap: 8px;
     padding-left: 8px;
