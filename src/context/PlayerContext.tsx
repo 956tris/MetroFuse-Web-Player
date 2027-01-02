@@ -267,6 +267,21 @@ function savePrefs(patch: Partial<SavedPrefs>) {
   }
 }
 
+function shouldBypassProxy(url: string, attrs?: Record<string, string>): boolean {
+  if (attrs?.directCors === 'true' || attrs?.proxyBypass === 'true') return true;
+  if (/^blob:|^data:/i.test(url)) return true;
+  try {
+    const parsed = new URL(url, window.location.origin);
+    if (parsed.origin === window.location.origin) return true;
+    const host = parsed.hostname.toLowerCase();
+    // Never double-proxy our own CORS-enabled Cloudflare Worker / Pages origins (e.g. FLAC extension).
+    if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev')) return true;
+  } catch {
+    // Fallback to caller's proxy setting if URL cannot be parsed
+  }
+  return false;
+}
+
 export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const initialPrefs = useMemo(() => readPrefs(), []);
 
@@ -944,7 +959,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           sourcePluginId: resolved.pluginId,
         };
         const format: AudioFormatInfo = { ...baseFmt, badgeLabel: formatBadgeLabel(baseFmt) };
-        const bypassProxy = stream.attributes?.proxyBypass === 'true' || /^blob:|^data:/i.test(stream.locator);
+        const bypassProxy = shouldBypassProxy(stream.locator, stream.attributes);
         const ok = await audioEngine.preloadNext(nextItem.id, stream.locator, {
           isHls: stream.transport === 'HLS',
           useProxyForRemote: !bypassProxy && proxyRef.current,
@@ -1332,7 +1347,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         );
 
         const isHls = stream.transport === 'HLS' || /\.m3u8(\?|$)/i.test(stream.locator);
-        const bypassProxy = stream.attributes?.directCors === 'true';
+        const bypassProxy = shouldBypassProxy(stream.locator, stream.attributes);
         const ok = await audioEngine.loadAndPlay(stream.locator, {
           isHls,
           durationHintMs: resolvedDurationMs,
@@ -1385,7 +1400,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
             const upFormat = toAudioFormat(upStream, upgraded.pluginId);
             const upDurationMs = upStream.durationSeconds ? Math.round(upStream.durationSeconds * 1000) : track.durationMs;
             const upHls = upStream.transport === 'HLS' || /\.m3u8(\?|$)/i.test(upStream.locator);
-            const upBypass = upStream.attributes?.directCors === 'true';
+            const upBypass = shouldBypassProxy(upStream.locator, upStream.attributes);
             const swapped = await audioEngine.seamlessSwap(upStream.locator, {
               isHls: upHls,
               durationHintMs: upDurationMs,

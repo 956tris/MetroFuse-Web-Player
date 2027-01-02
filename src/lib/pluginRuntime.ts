@@ -547,7 +547,7 @@ export class MetroFusePluginRuntime {
     track: Track,
     preset: AudioQualityPreset = 'HIGH',
   ): { fastPluginId: string; upgradePluginIds: string[] } | null {
-    if (preset === 'LOW' || preset === 'MP4') return null;
+    if (preset === 'MP4') return null;
     const providers = this.getAudioSourceProviders().filter((p) => p.enabled && p.running);
     if (providers.length < 2) return null;
 
@@ -565,7 +565,7 @@ export class MetroFusePluginRuntime {
     };
 
     const topEst = topSpeed ?? 2800;
-    if (topSpeed != null && topSpeed <= 900) return null;
+    if (preset !== 'LOW' && topSpeed != null && topSpeed <= 900) return null;
 
     const candidates = providers
       .slice(1)
@@ -573,12 +573,16 @@ export class MetroFusePluginRuntime {
       .map((p) => ({ id: p.pluginId, est: estimateSpeed(p) }))
       .sort((a, b) => a.est - b.est);
     const fastest = candidates[0];
-    if (!fastest || fastest.est + 400 >= topEst) return null;
+    if (!fastest || (preset !== 'LOW' && fastest.est + 400 >= topEst)) return null;
 
-    const upgradePluginIds = providers
-      .slice(0, providers.findIndex((p) => p.pluginId === fastest.id))
-      .map((p) => p.pluginId);
-    if (upgradePluginIds.length === 0) return null;
+    // On LOW (slow/constrained network), start on the fastest non-lossless source and skip FLAC upgrades.
+    const upgradePluginIds =
+      preset === 'LOW'
+        ? []
+        : providers
+            .slice(0, providers.findIndex((p) => p.pluginId === fastest.id))
+            .map((p) => p.pluginId);
+    if (preset !== 'LOW' && upgradePluginIds.length === 0) return null;
 
     return { fastPluginId: fastest.id, upgradePluginIds };
   }
@@ -1824,6 +1828,7 @@ export class MetroFusePluginRuntime {
       }
     }
     providers.sort((a, b) => {
+      if (!allowed && !preferLossless && a.lossless !== b.lossless) return a.lossless ? 1 : -1;
       if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
       if (preferLossless && a.lossless !== b.lossless) return a.lossless ? -1 : 1;
       return a.ownerRank - b.ownerRank;
