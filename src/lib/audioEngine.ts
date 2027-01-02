@@ -38,6 +38,8 @@ interface Deck {
   hls: Hls | null;
   blobUrl: string | null;
   preloadedKey: string | null;
+  loadUrl: string | null;
+  loadOptions: { isHls?: boolean; isBlobUrl?: boolean; useProxyForRemote?: boolean } | null;
 }
 
 type Listener = (snapshot: AudioEngineSnapshot) => void;
@@ -126,6 +128,8 @@ export class MetroFuseAudioEngine {
       hls: null,
       blobUrl: null,
       preloadedKey: null,
+      loadUrl: null,
+      loadOptions: null,
     };
 
     const isActive = () => this.activeIdx === index;
@@ -648,7 +652,10 @@ export class MetroFuseAudioEngine {
     if (deck.preloadedKey === key) return true;
     try {
       this.ensureGraph();
+      deck.audio.preload = 'auto';
       await this.loadDeck(deck, url, { ...options, revokePreviousBlob: true });
+      deck.loadUrl = url;
+      deck.loadOptions = options ?? null;
       deck.audio.currentTime = 0;
       deck.audio.volume = this.snapshot.volume;
       deck.audio.muted = this.snapshot.muted;
@@ -691,8 +698,8 @@ export class MetroFuseAudioEngine {
     this.netRetryCount = 0;
     this.lastKnownTimeSec = 0;
     this.stoppedByNetworkError = false;
-    this.activeLoadUrl = null;
-    this.activeLoadOptions = null;
+    this.activeLoadUrl = incoming.loadUrl;
+    this.activeLoadOptions = incoming.loadOptions;
     void incoming.audio.play().catch(() => {});
     this.clearDeckMedia(outgoing, true);
     this.patch({ isPlaying: true, currentTimeMs: 0, loading: false, error: null });
@@ -718,6 +725,11 @@ export class MetroFuseAudioEngine {
     const baseRate = this.snapshot.playbackRate;
     const startRate = plan ? Math.max(0.5, Math.min(2, baseRate * plan.tempoRate)) : baseRate;
 
+    if (this.ctx?.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+    incoming.audio.volume = this.snapshot.volume;
+    incoming.audio.muted = this.snapshot.muted;
     if (Number.isFinite(incoming.audio.duration)) {
       incoming.audio.currentTime = Math.min(entrySec, Math.max(0, incoming.audio.duration - 1));
     } else {
@@ -765,8 +777,8 @@ export class MetroFuseAudioEngine {
     this.netRetryCount = 0;
     this.lastKnownTimeSec = entrySec;
     this.stoppedByNetworkError = false;
-    this.activeLoadUrl = null;
-    this.activeLoadOptions = null;
+    this.activeLoadUrl = incoming.loadUrl;
+    this.activeLoadOptions = incoming.loadOptions;
     void incoming.audio.play().catch(() => {});
     this.patch({ isPlaying: true, currentTimeMs: Math.round(entrySec * 1000), loading: false, error: null });
 

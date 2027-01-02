@@ -4,6 +4,7 @@ import {
   analyzeStreamUrlForAutomix,
   camelotDistance,
   computeAutomixTransition,
+  computeFallbackAutomixTransition,
   isHarmonicallyCompatible,
   sortTracksHarmonically,
   type TrackMixAnalysis,
@@ -211,5 +212,36 @@ describe('automixEngine', () => {
     expect(String(fetchSpy.mock.calls[0][0])).toBe('https://cdn.example.com/song.mp3');
     expect(String(fetchSpy.mock.calls[1][0])).toContain('/api/proxy?url=');
     expect((fetchSpy.mock.calls[1][1]?.headers as Record<string, string>)?.Range).toBe('bytes=0-1572863');
+  });
+
+  it('never cuts a 210s track early when only a 30s head slice is analyzed', () => {
+    const headSlice = makeImpulseTrain(120, 30, 11025);
+    const from = analyzePcmForAutomix('head-slice', headSlice, 11025, 210);
+    expect(from.outroStartSec).toBeGreaterThanOrEqual(200);
+
+    const to: TrackMixAnalysis = {
+      trackId: 'next',
+      bpm: 120,
+      beatOffsetSec: 0,
+      camelotKey: '8A',
+      keyName: 'A minor',
+      energy: 0.7,
+      outroStartSec: 172,
+      introEndSec: 15, // long intro should be capped so automix doesn't skip 15s
+      durationSec: 180,
+      analyzedAt: 1,
+    };
+    const plan = computeAutomixTransition(from, to, 'smooth');
+    expect(plan.triggerAtSec).toBeGreaterThanOrEqual(190);
+    expect(plan.entryAtSec).toBeLessThanOrEqual(8);
+  });
+
+  it('produces a safe tail crossfade fallback when streams cannot be decoded', () => {
+    const fb = computeFallbackAutomixTransition('a', 200, 'b', 180, 'smooth');
+    expect(fb.triggerAtSec).toBeGreaterThanOrEqual(185);
+    expect(fb.triggerAtSec).toBeLessThan(200);
+    expect(fb.entryAtSec).toBe(0);
+    expect(fb.fadeDurationSec).toBe(7);
+    expect(fb.tempoRate).toBe(1);
   });
 });

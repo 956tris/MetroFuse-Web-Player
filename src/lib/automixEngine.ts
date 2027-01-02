@@ -38,7 +38,7 @@ const MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69
 const MAJOR_CAMELOT = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1] as const;
 const MINOR_CAMELOT = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10] as const;
 
-const ANALYSIS_CACHE_KEY = 'metrofuse_automix_cache_v1';
+const ANALYSIS_CACHE_KEY = 'metrofuse_automix_cache_v2';
 const MAX_CACHE_ENTRIES = 120;
 
 const memoryCache = new Map<string, TrackMixAnalysis>();
@@ -370,20 +370,24 @@ export function analyzePcmForAutomix(
     }
   }
 
-  // Outro cue: scan backwards from end for where sustained energy rises above 65% of median
-  const outroMinFrame = Math.max(Math.floor(numFrames * 0.7), Math.floor(numFrames - frameRate * 45));
-  let outroStartSec = Math.max(0, durationSec - 10);
-  const smoothWin = Math.max(1, Math.round(frameRate * 0.5));
-  for (let f = numFrames - 1; f >= outroMinFrame; f--) {
-    let sum = 0;
-    let cnt = 0;
-    for (let k = Math.max(0, f - smoothWin); k <= f; k++) {
-      sum += energy[k];
-      cnt++;
-    }
-    if (sum / cnt >= medEnergy * 0.65) {
-      outroStartSec = Math.min(durationSec - 3, f / frameRate);
-      break;
+  // Outro cue: only scan backwards when we actually decoded the end of the track.
+  // For head-only Range slices (analyzedDurSec < durationSec - 8), never use the slice end as outroStartSec!
+  const analyzedDurSec = samples.length / Math.max(1, sampleRate);
+  let outroStartSec = Math.max(0, durationSec - 8);
+  if (analyzedDurSec >= durationSec - 8) {
+    const outroMinFrame = Math.max(Math.floor(numFrames * 0.7), Math.floor(numFrames - frameRate * 45));
+    const smoothWin = Math.max(1, Math.round(frameRate * 0.5));
+    for (let f = numFrames - 1; f >= outroMinFrame; f--) {
+      let sum = 0;
+      let cnt = 0;
+      for (let k = Math.max(0, f - smoothWin); k <= f; k++) {
+        sum += energy[k];
+        cnt++;
+      }
+      if (sum / cnt >= medEnergy * 0.65) {
+        outroStartSec = Math.min(durationSec - 3, f / frameRate);
+        break;
+      }
     }
   }
 
@@ -558,22 +562,25 @@ export function computeAutomixTransition(
       ? Math.round(Math.max(0.94, Math.min(1.06, bestRatio)) * 1000) / 1000
       : 1.0;
 
-  // Choose outro trigger near the earlier of outroStartSec or duration - fadeDurationSec
+  // Choose outro trigger near the earlier of outroStartSec or duration - fadeDurationSec,
+  // and NEVER trigger earlier than the tail window so songs are never cut early.
   const targetTrigger = Math.min(
     from.outroStartSec > 0 ? from.outroStartSec : from.durationSec - fadeDurationSec,
     from.durationSec - fadeDurationSec,
   );
   const alignedTrigger = alignToBeat(targetTrigger, from.bpm, from.beatOffsetSec);
+  const earliestTrigger = Math.max(from.durationSec - Math.max(fadeDurationSec + 4, 14), from.durationSec * 0.85);
   const triggerAtSec =
     Math.round(
-      Math.max(from.durationSec * 0.5, Math.min(from.durationSec - 1.5, alignedTrigger)) * 100,
+      Math.max(earliestTrigger, Math.min(from.durationSec - 1.5, alignedTrigger)) * 100,
     ) / 100;
 
-  // Beat-aligned entry point on incoming track
-  const targetEntry = style === 'smooth' && to.introEndSec < 3 ? 0 : to.introEndSec;
+  // Beat-aligned entry point on incoming track, capped so long intros aren't skipped aggressively
+  const maxEntry = Math.min(8, Math.max(0, to.durationSec * 0.15));
+  const targetEntry = style === 'smooth' && to.introEndSec < 3 ? 0 : Math.min(maxEntry, to.introEndSec);
   const alignedEntry = alignToBeat(targetEntry, to.bpm, to.beatOffsetSec);
   const entryAtSec =
-    Math.round(Math.max(0, Math.min(Math.max(0, to.durationSec - fadeDurationSec - 2), alignedEntry)) * 100) /
+    Math.round(Math.max(0, Math.min(maxEntry, Math.min(Math.max(0, to.durationSec - fadeDurationSec - 2), alignedEntry))) * 100) /
     100;
 
   const harmonicMatch = isHarmonicallyCompatible(from.camelotKey, to.camelotKey);
@@ -596,6 +603,32 @@ export function computeAutomixTransition(
     tempoRate,
     harmonicMatch,
     reason,
+  };
+}
+
+/** Smooth tail fallback transition for tracks whose streams cannot be PCM-decoded (FLAC, EOF-moov M4A, etc.). */
+export function computeFallbackAutomixTransition(
+  fromTrackId: string,
+  fromDurationSec: number,
+  toTrackId: string,
+  toDurationSec: number,
+  style: AutomixStyle = 'smooth',
+): AutomixTransitionPlan {
+  const baseFade = style === 'smooth' ? 7 : style === 'club' ? 5 : 3;
+  const safeToDur = toDurationSec > 0 ? toDurationSec : 180;
+  const maxAllowedFade = Math.max(1.5, Math.min(fromDurationSec * 0.2, safeToDur * 0.2));
+  const fadeDurationSec = Math.round(Math.min(baseFade, maxAllowedFade) * 100) / 100;
+  const triggerAtSec = Math.round(Math.max(fromDurationSec * 0.85, fromDurationSec - fadeDurationSec) * 100) / 100;
+  return {
+    fromTrackId,
+    toTrackId,
+    style,
+    triggerAtSec,
+    entryAtSec: 0,
+    fadeDurationSec,
+    tempoRate: 1.0,
+    harmonicMatch: false,
+    reason: `${style} · tail crossfade`,
   };
 }
 

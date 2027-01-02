@@ -5,6 +5,7 @@ import {
   analyzeAudioBlobForAutomix,
   analyzeStreamUrlForAutomix,
   computeAutomixTransition,
+  computeFallbackAutomixTransition,
   getAllCachedMixAnalyses,
   getCachedMixAnalysis,
   sortTracksHarmonically,
@@ -805,6 +806,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       if (cancelled) return;
       if (fromAnalysis && toAnalysis) {
         const plan = computeAutomixTransition(fromAnalysis, toAnalysis, automixStyle);
+        setActiveTransitionPlan(plan);
+        audioEngine.setNextTransitionPlan(plan);
+      } else if (nextItem && currentTrack.durationMs > 15_000) {
+        const plan = computeFallbackAutomixTransition(
+          currentTrack.id,
+          currentTrack.durationMs / 1000,
+          nextItem.id,
+          nextItem.durationMs > 0 ? nextItem.durationMs / 1000 : 180,
+          automixStyle,
+        );
         setActiveTransitionPlan(plan);
         audioEngine.setNextTransitionPlan(plan);
       } else {
