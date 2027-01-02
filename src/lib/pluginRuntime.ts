@@ -1397,11 +1397,17 @@ export class MetroFusePluginRuntime {
             throw new Error(`Proxy HTTP ${res.status}: ${text}`);
           }
           const envelope = (await res.json()) as HostHttpEnvelope;
-          if (canCacheGet && envelope.status === 200) {
-            this.httpGetCache.set(cacheKey, { exp: Date.now() + 90_000, value: envelope });
-            if (this.httpGetCache.size > 60) {
+          const bodySize = typeof envelope.body === 'string' ? envelope.body.length : 0;
+          if (canCacheGet && envelope.status === 200 && bodySize <= 512 * 1024) {
+            const now = Date.now();
+            for (const [k, v] of this.httpGetCache) {
+              if (v.exp <= now) this.httpGetCache.delete(k);
+            }
+            this.httpGetCache.set(cacheKey, { exp: now + 90_000, value: envelope });
+            while (this.httpGetCache.size > 60) {
               const oldest = this.httpGetCache.keys().next().value;
-              if (oldest) this.httpGetCache.delete(oldest);
+              if (!oldest) break;
+              this.httpGetCache.delete(oldest);
             }
           }
           return envelope;

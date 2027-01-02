@@ -37,7 +37,20 @@ function formatMb(bytes: number): string {
 }
 
 export function EqualizerPanel() {
-  const { eqEnabled, eqPresetId, eqGains, setEqEnabled, applyEqPreset, setEqBandGain, showToast } = usePlayer();
+  const {
+    eqEnabled,
+    eqPresetId,
+    eqGains,
+    setEqEnabled,
+    applyEqPreset,
+    setEqBandGain,
+    showToast,
+    automixEnabled,
+    setAutomixEnabled,
+    automixStyle,
+    setAutomixStyle,
+    activeTransitionPlan,
+  } = usePlayer();
   const [prefs, setPrefs] = useState<PlaybackPrefs>(() => loadPrefs());
   const [cacheStats, setCacheStats] = useState<{ tracks: number; sizeBytes: number; lyrics: number }>({
     tracks: 0,
@@ -183,6 +196,67 @@ export function EqualizerPanel() {
             >
               {prefs.normalization ? 'On' : 'Off'}
             </button>
+          </div>
+
+          <div
+            style={{
+              borderTop: '1px solid var(--md-outline-variant)',
+              paddingTop: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>Automix (DJ Transitions)</div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--md-on-surface-variant)' }}>
+                  Beat-aligned transitions with Camelot key detection &amp; tempo glide.
+                </div>
+              </div>
+              <button
+                className={`btn btn-sm ${automixEnabled ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setAutomixEnabled(!automixEnabled)}
+              >
+                {automixEnabled ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            {automixEnabled && (
+              <>
+                <div className="chip-row">
+                  {(
+                    [
+                      { id: 'smooth', label: 'Smooth' },
+                      { id: 'club', label: 'Club Bass-Swap' },
+                      { id: 'quick', label: 'Quick Beat' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      className={`chip ${automixStyle === opt.id ? 'active' : ''}`}
+                      onClick={() => setAutomixStyle(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {activeTransitionPlan && (
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: '0.72rem',
+                      color: 'var(--md-primary)',
+                      background: 'var(--md-primary-container)',
+                      padding: '6px 10px',
+                      borderRadius: 10,
+                    }}
+                  >
+                    Next mix: {activeTransitionPlan.reason} ({activeTransitionPlan.fadeDurationSec}s)
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </div>
       </div>

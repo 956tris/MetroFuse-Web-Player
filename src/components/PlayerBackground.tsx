@@ -60,18 +60,23 @@ export function PlayerBackground({ styleMode, artworkUrl, isPlaying }: PlayerBac
     let last = performance.now();
 
     const draw = (now: number) => {
+      raf = requestAnimationFrame(draw);
+      if (document.hidden) {
+        last = now;
+        return;
+      }
+      if (now - last < 33) return;
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
 
-      const dpr = window.devicePixelRatio || 1;
+      // Soft ambient stars don't benefit from HiDPI backing stores (saves 4x-9x canvas RAM)
       const w = window.innerWidth;
       const h = window.innerHeight;
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
       }
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
       // Subtle twinkling stars
@@ -132,12 +137,14 @@ export function PlayerBackground({ styleMode, artworkUrl, isPlaying }: PlayerBac
         ctx.arc(m.x, m.y, 1.9, 0, Math.PI * 2);
         ctx.fill();
       }
-
-      raf = requestAnimationFrame(draw);
     };
 
     raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      canvas.width = 0;
+      canvas.height = 0;
+    };
   }, [styleMode]);
 
   if (styleMode === 'solid') {

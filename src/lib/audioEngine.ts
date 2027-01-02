@@ -1,5 +1,6 @@
 import Hls from 'hls.js';
 import type { EqPreset, Track } from '../types/models';
+import type { AutomixStyle, AutomixTransitionPlan } from './automixEngine';
 
 export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
 
@@ -29,6 +30,7 @@ interface Deck {
   id: 'A' | 'B';
   audio: HTMLAudioElement;
   sourceNode: MediaElementAudioSourceNode | null;
+  djFilter: BiquadFilterNode | null;
   gainNode: GainNode | null;
   hls: Hls | null;
   blobUrl: string | null;
@@ -51,6 +53,10 @@ export class MetroFuseAudioEngine {
   private normalizationEnabled = false;
   private crossfadeSec = 0;
   private gaplessEnabled = true;
+  private automixEnabled = false;
+  private automixStyle: AutomixStyle = 'smooth';
+  private nextTransitionPlan: AutomixTransitionPlan | null = null;
+  private tempoGlideTimer: number | null = null;
   private crossfading = false;
   private swapping = false;
   private swapGeneration = 0;
@@ -80,13 +86,14 @@ export class MetroFuseAudioEngine {
   private createDeck(id: 'A' | 'B', index: 0 | 1): Deck {
     const audio = new Audio();
     audio.crossOrigin = 'anonymous';
-    audio.preload = 'auto';
+    audio.preload = 'metadata';
     audio.volume = this.snapshot.volume;
 
     const deck: Deck = {
       id,
       audio,
       sourceNode: null,
+      djFilter: null,
       gainNode: null,
       hls: null,
       blobUrl: null,
@@ -117,15 +124,19 @@ export class MetroFuseAudioEngine {
       const durMs = Number.isFinite(audio.duration) ? Math.round(audio.duration * 1000) : this.snapshot.durationMs;
       this.patch({ currentTimeMs: curMs, durationMs: durMs });
 
-      // Trigger automatic crossfade transition when approaching EOF with a preloaded standby deck
-      if (
-        this.crossfadeSec > 0 &&
-        !this.crossfading &&
-        this.standby.preloadedKey &&
-        durMs > (this.crossfadeSec + 3) * 1000 &&
-        durMs - curMs <= this.crossfadeSec * 1000
-      ) {
-        this.triggerCrossfadeToStandby();
+      // Trigger automatic automix or fixed crossfade transition when approaching cue with a preloaded standby deck
+      if (!this.crossfading && this.standby.preloadedKey) {
+        if (this.automixEnabled && this.nextTransitionPlan) {
+          if (curMs >= this.nextTransitionPlan.triggerAtSec * 1000 && durMs > 4000) {
+            this.triggerCrossfadeToStandby();
+          }
+        } else if (
+          this.crossfadeSec > 0 &&
+          durMs > (this.crossfadeSec + 3) * 1000 &&
+          durMs - curMs <= this.crossfadeSec * 1000
+        ) {
+          this.triggerCrossfadeToStandby();
+        }
       }
     });
     audio.addEventListener('loadedmetadata', () => {
@@ -200,14 +211,19 @@ export class MetroFuseAudioEngine {
     this.analyser.fftSize = 256;
     this.analyser.smoothingTimeConstant = 0.82;
 
-    // Chain: deckA/B -> deckGainA/B -> 10-band EQ -> compressor -> masterGain -> analyser -> destination
+    // Chain: deckA/B -> djFilterA/B -> deckGainA/B -> 10-band EQ -> compressor -> masterGain -> analyser -> destination
     const eqInput = this.filters[0];
     for (let i = 0; i < this.decks.length; i++) {
       const deck = this.decks[i];
       deck.sourceNode = this.ctx.createMediaElementSource(deck.audio);
+      deck.djFilter = this.ctx.createBiquadFilter();
+      deck.djFilter.type = 'allpass';
+      deck.djFilter.frequency.value = 1000;
+      deck.djFilter.Q.value = 0.707;
       deck.gainNode = this.ctx.createGain();
       deck.gainNode.gain.value = i === this.activeIdx ? 1 : 0;
-      deck.sourceNode.connect(deck.gainNode);
+      deck.sourceNode.connect(deck.djFilter);
+      deck.djFilter.connect(deck.gainNode);
       deck.gainNode.connect(eqInput);
     }
 
@@ -250,6 +266,22 @@ export class MetroFuseAudioEngine {
     }
   }
 
+  private resetDeckFilter(deck: Deck) {
+    if (!deck.djFilter || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    deck.djFilter.frequency.cancelScheduledValues(now);
+    deck.djFilter.type = 'allpass';
+    deck.djFilter.frequency.setValueAtTime(1000, now);
+    deck.djFilter.Q.setValueAtTime(0.707, now);
+  }
+
+  private clearTempoGlide() {
+    if (this.tempoGlideTimer !== null) {
+      window.clearInterval(this.tempoGlideTimer);
+      this.tempoGlideTimer = null;
+    }
+  }
+
   private clearDeckMedia(deck: Deck, revokeBlob = true) {
     if (deck.hls) {
       deck.hls.destroy();
@@ -260,6 +292,7 @@ export class MetroFuseAudioEngine {
       URL.revokeObjectURL(deck.blobUrl);
       deck.blobUrl = null;
     }
+    this.resetDeckFilter(deck);
     deck.audio.pause();
     deck.audio.removeAttribute('src');
     deck.audio.load();
@@ -319,6 +352,36 @@ export class MetroFuseAudioEngine {
     this.gaplessEnabled = enabled;
   }
 
+  setAutomixEnabled(enabled: boolean) {
+    this.automixEnabled = enabled;
+    if (!enabled) {
+      this.nextTransitionPlan = null;
+      this.clearTempoGlide();
+      this.resetDeckFilter(this.decks[0]);
+      this.resetDeckFilter(this.decks[1]);
+    }
+  }
+
+  setAutomixStyle(style: AutomixStyle) {
+    this.automixStyle = style;
+  }
+
+  setNextTransitionPlan(plan: AutomixTransitionPlan | null) {
+    this.nextTransitionPlan = plan;
+  }
+
+  getAutomixState(): {
+    enabled: boolean;
+    style: AutomixStyle;
+    nextPlan: AutomixTransitionPlan | null;
+  } {
+    return {
+      enabled: this.automixEnabled,
+      style: this.automixStyle,
+      nextPlan: this.nextTransitionPlan,
+    };
+  }
+
   private resolveEffectiveUrl(url: string, useProxyForRemote?: boolean): string {
     const isRemoteHttp = /^https?:\/\//i.test(url);
     return isRemoteHttp && useProxyForRemote ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
@@ -348,7 +411,13 @@ export class MetroFuseAudioEngine {
     const effectiveUrl = this.resolveEffectiveUrl(url, options?.useProxyForRemote);
     const isHls = Boolean(options?.isHls || /\.m3u8(\?|$)/i.test(url));
     if (isHls && Hls.isSupported()) {
-      deck.hls = new Hls({ enableWorker: true });
+      deck.hls = new Hls({
+        enableWorker: true,
+        backBufferLength: 15,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 40,
+        maxBufferSize: 20 * 1000 * 1000,
+      });
       deck.hls.loadSource(effectiveUrl);
       deck.hls.attachMedia(deck.audio);
       await new Promise<void>((resolve, reject) => {
@@ -430,30 +499,92 @@ export class MetroFuseAudioEngine {
     const outgoing = this.active;
     const incoming = this.standby;
     const incomingIdx = this.standbyIdx;
+    const plan = this.automixEnabled ? this.nextTransitionPlan : null;
     if (!this.onCrossfadeAdvanceCallback?.()) return;
 
     this.crossfading = true;
-    const fadeSec = Math.max(0.5, this.crossfadeSec);
-    incoming.audio.currentTime = 0;
-    incoming.audio.playbackRate = this.snapshot.playbackRate;
+    this.nextTransitionPlan = null;
+    this.clearTempoGlide();
+
+    const style = plan?.style ?? this.automixStyle;
+    const fadeSec = plan
+      ? Math.max(1.5, plan.fadeDurationSec)
+      : Math.max(0.5, this.crossfadeSec);
+    const entrySec = plan ? Math.max(0, plan.entryAtSec) : 0;
+    const baseRate = this.snapshot.playbackRate;
+    const startRate = plan ? Math.max(0.5, Math.min(2, baseRate * plan.tempoRate)) : baseRate;
+
+    if (Number.isFinite(incoming.audio.duration)) {
+      incoming.audio.currentTime = Math.min(entrySec, Math.max(0, incoming.audio.duration - 1));
+    } else {
+      incoming.audio.currentTime = entrySec;
+    }
+    incoming.audio.playbackRate = startRate;
     incoming.preloadedKey = null;
 
     if (this.ctx && outgoing.gainNode && incoming.gainNode) {
       const now = this.ctx.currentTime;
+      // Equal-power cos/sin gain curves prevent the mid-fade volume dip
+      const curveLen = 32;
+      const outCurve = new Float32Array(curveLen);
+      const inCurve = new Float32Array(curveLen);
+      const startGain = Math.max(0, Math.min(1, outgoing.gainNode.gain.value || 1));
+      for (let i = 0; i < curveLen; i++) {
+        const t = i / (curveLen - 1);
+        outCurve[i] = Math.cos(t * Math.PI * 0.5) * startGain;
+        inCurve[i] = Math.sin(t * Math.PI * 0.5);
+      }
+
       outgoing.gainNode.gain.cancelScheduledValues(now);
       incoming.gainNode.gain.cancelScheduledValues(now);
-      outgoing.gainNode.gain.setValueAtTime(outgoing.gainNode.gain.value, now);
-      outgoing.gainNode.gain.linearRampToValueAtTime(0, now + fadeSec);
-      incoming.gainNode.gain.setValueAtTime(0, now);
-      incoming.gainNode.gain.linearRampToValueAtTime(1, now + fadeSec);
+      outgoing.gainNode.gain.setValueCurveAtTime(outCurve, now, fadeSec);
+      incoming.gainNode.gain.setValueCurveAtTime(inCurve, now, fadeSec);
+
+      // Club style: DJ bass-swap filter sweep during the overlap
+      if (this.automixEnabled && style === 'club' && outgoing.djFilter && incoming.djFilter) {
+        outgoing.djFilter.frequency.cancelScheduledValues(now);
+        outgoing.djFilter.type = 'highpass';
+        outgoing.djFilter.Q.setValueAtTime(0.75, now);
+        outgoing.djFilter.frequency.setValueAtTime(20, now);
+        outgoing.djFilter.frequency.exponentialRampToValueAtTime(420, now + fadeSec * 0.85);
+
+        incoming.djFilter.frequency.cancelScheduledValues(now);
+        incoming.djFilter.type = 'lowpass';
+        incoming.djFilter.Q.setValueAtTime(0.75, now);
+        incoming.djFilter.frequency.setValueAtTime(300, now);
+        incoming.djFilter.frequency.exponentialRampToValueAtTime(20000, now + fadeSec * 0.85);
+      }
     }
 
     this.activeIdx = incomingIdx;
     void incoming.audio.play().catch(() => {});
-    this.patch({ isPlaying: true, currentTimeMs: 0, loading: false, error: null });
+    this.patch({ isPlaying: true, currentTimeMs: Math.round(entrySec * 1000), loading: false, error: null });
+
+    // Smoothly glide incoming playbackRate back to target rate over second half of mix
+    if (Math.abs(startRate - baseRate) > 0.002) {
+      const delayMs = Math.round(fadeSec * 500);
+      const glideMs = Math.max(800, Math.round(fadeSec * 500));
+      const steps = 16;
+      const stepMs = Math.max(40, Math.round(glideMs / steps));
+      let step = 0;
+      window.setTimeout(() => {
+        if (this.active !== incoming) return;
+        this.clearTempoGlide();
+        this.tempoGlideTimer = window.setInterval(() => {
+          step++;
+          const t = Math.min(1, step / steps);
+          incoming.audio.playbackRate = startRate + (this.snapshot.playbackRate - startRate) * t;
+          if (t >= 1 || this.active !== incoming) {
+            incoming.audio.playbackRate = this.snapshot.playbackRate;
+            this.clearTempoGlide();
+          }
+        }, stepMs);
+      }, delayMs);
+    }
 
     window.setTimeout(() => {
       this.clearDeckMedia(outgoing, true);
+      this.resetDeckFilter(incoming);
       this.crossfading = false;
     }, Math.round(fadeSec * 1000) + 120);
   }
@@ -471,7 +602,10 @@ export class MetroFuseAudioEngine {
     this.swapGeneration++;
     this.swapping = false;
     this.crossfading = false;
+    this.clearTempoGlide();
+    this.nextTransitionPlan = null;
     this.ensureGraph();
+    this.resetDeckFilter(this.active);
     this.clearDeckMedia(this.standby, true);
 
     const deck = this.active;
@@ -674,6 +808,9 @@ export class MetroFuseAudioEngine {
     this.swapGeneration++;
     this.swapping = false;
     this.crossfading = false;
+    this.clearTempoGlide();
+    this.nextTransitionPlan = null;
+    this.resetDeckFilter(this.active);
     this.active.audio.pause();
     this.active.audio.currentTime = 0;
     this.clearDeckMedia(this.standby, true);

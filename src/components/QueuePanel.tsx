@@ -1,4 +1,4 @@
-import { Infinity as InfinityIcon, ListMusic, Music2, Radio, Trash2, X } from 'lucide-react';
+import { ArrowUpDown, Infinity as InfinityIcon, ListMusic, Music2, Radio, Trash2, X } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { formatDuration } from '../lib/formatters';
 
@@ -17,6 +17,9 @@ export function QueuePanel() {
     radioLoading,
     startRadio,
     loadMoreRadio,
+    automixEnabled,
+    trackMixAnalyses,
+    sortQueueHarmonically,
   } = usePlayer();
 
   const supportsRadio = canStartRadio(currentTrack);
@@ -40,6 +43,15 @@ export function QueuePanel() {
           Up Next <span className="mono" style={{ color: 'var(--md-outline)' }}>({queue.length})</span>
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          {queue.length > 2 && Object.keys(trackMixAnalyses).length > 0 && (
+            <button
+              className="btn btn-ghost btn-sm"
+              title="Sort upcoming tracks by Camelot key and BPM"
+              onClick={sortQueueHarmonically}
+            >
+              <ArrowUpDown size={13} /> Harmonic
+            </button>
+          )}
           {supportsRadio && (
             <>
               <button
@@ -91,8 +103,29 @@ export function QueuePanel() {
                 <div className="track-title" style={{ fontSize: '0.86rem' }}>
                   {track.title}
                 </div>
-                <div className="track-artist" style={{ fontSize: '0.76rem' }}>
-                  {track.artist} · {formatDuration(track.durationMs)}
+                <div
+                  className="track-artist"
+                  style={{ fontSize: '0.76rem', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}
+                >
+                  <span>
+                    {track.artist} · {formatDuration(track.durationMs)}
+                  </span>
+                  {automixEnabled && trackMixAnalyses[track.id] && (
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: '0.66rem',
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        background: isCurrent
+                          ? 'rgba(255,255,255,0.18)'
+                          : 'var(--md-surface-container-highest)',
+                        color: isCurrent ? 'inherit' : 'var(--md-primary)',
+                      }}
+                    >
+                      {Math.round(trackMixAnalyses[track.id].bpm)} BPM · {trackMixAnalyses[track.id].camelotKey}
+                    </span>
+                  )}
                 </div>
               </div>
               <button

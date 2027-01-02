@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { formatDuration } from '../lib/formatters';
-import { downloadCanvasBlob, fetchSpotifyRelayCanvas } from '../lib/spotifyCanvas';
+import { clearCanvasBlobCache, downloadCanvasBlob, fetchSpotifyRelayCanvas } from '../lib/spotifyCanvas';
 import { AppleMusicLyrics } from './AppleMusicLyrics';
 import { AudioQualityBadge } from './AudioQualityBadge';
 import { EqualizerPanel } from './EqualizerPanel';
@@ -409,8 +409,8 @@ export function NowPlayingOverlay() {
         const { Kawarp } = await import('@kawarp/core');
         if (gen !== generationRef.current) return;
 
-        const w = Math.max(256, Math.round(overlay.clientWidth * 0.5));
-        const h = Math.max(256, Math.round(overlay.clientHeight * 0.5));
+        const w = Math.min(320, Math.max(160, Math.round(overlay.clientWidth * 0.25)));
+        const h = Math.min(180, Math.max(160, Math.round(overlay.clientHeight * 0.25)));
         if (kawarpCanvas.width !== w || kawarpCanvas.height !== h) {
           kawarpCanvas.width = w;
           kawarpCanvas.height = h;
@@ -419,7 +419,7 @@ export function NowPlayingOverlay() {
         if (!kawarpRef.current) {
           kawarpRef.current = new Kawarp(kawarpCanvas, {
             warpIntensity: 1,
-            blurPasses: 8,
+            blurPasses: 4,
             animationSpeed: 0.1,
             saturation: 1.5,
             dithering: 0.008,
@@ -562,7 +562,13 @@ export function NowPlayingOverlay() {
       try {
         const isHls = /\.m3u8(\?|$)/i.test(coverUrl);
         if (isHls && Hls.isSupported()) {
-          const hls = new Hls({ enableWorker: true, maxBufferLength: 10 });
+          const hls = new Hls({
+            enableWorker: true,
+            backBufferLength: 4,
+            maxBufferLength: 8,
+            maxMaxBufferLength: 12,
+            maxBufferSize: 8 * 1000 * 1000,
+          });
           layerRec.hls = hls;
           hls.loadSource(coverUrl);
           hls.attachMedia(vid);
@@ -730,12 +736,36 @@ export function NowPlayingOverlay() {
     }
   }, [engineState.isPlaying, hasCanvasVideo]);
 
-  // Dispose WebGL Kawarp context on overlay unmount/close
+  // Dispose WebGL Kawarp context and release canvas/blob caches on overlay close/unmount
   useEffect(() => {
-    if (nowPlayingOpen) return;
-    clearAllCanvasVideos();
-    kawarpRef.current?.dispose();
-    kawarpRef.current = null;
+    const destroyResources = () => {
+      clearAllCanvasVideos();
+      clearCanvasBlobCache();
+      try {
+        kawarpRef.current?.stop();
+        kawarpRef.current?.dispose();
+      } catch {}
+      kawarpRef.current = null;
+      const kc = kawarpCanvasRef.current;
+      if (kc) {
+        try {
+          const gl = kc.getContext('webgl2') || kc.getContext('webgl');
+          gl?.getExtension('WEBGL_lose_context')?.loseContext();
+        } catch {}
+        kc.width = 0;
+        kc.height = 0;
+      }
+      const ac = ambientCanvasRef.current;
+      if (ac) {
+        ac.width = 0;
+        ac.height = 0;
+      }
+    };
+    if (!nowPlayingOpen) {
+      destroyResources();
+      return;
+    }
+    return destroyResources;
   }, [nowPlayingOpen, clearAllCanvasVideos]);
 
   if (!nowPlayingOpen || !currentTrack) return null;

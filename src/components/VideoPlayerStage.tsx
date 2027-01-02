@@ -203,7 +203,13 @@ export function VideoPlayerStage({
     };
 
     if (isHls && Hls.isSupported()) {
-      const hls = new Hls({ enableWorker: true, maxBufferLength: 30, maxMaxBufferLength: 60 });
+      const hls = new Hls({
+        enableWorker: true,
+        backBufferLength: 15,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 35,
+        maxBufferSize: 30 * 1000 * 1000,
+      });
       hlsRef.current = hls;
       hls.loadSource(effectiveUrl);
       hls.attachMedia(el);

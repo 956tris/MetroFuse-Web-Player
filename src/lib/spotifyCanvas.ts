@@ -5,8 +5,8 @@ const STORAGE_KEY = 'metrofuse-canvas-v1';
 const HIT_TTL_MS = 50 * 60 * 1000;
 const MISS_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 100;
-const MAX_BLOB_BYTES = 32 * 1024 * 1024;
-const MAX_LRU_BYTES = 16 * 1024 * 1024;
+const MAX_BLOB_BYTES = 12 * 1024 * 1024;
+const MAX_LRU_BYTES = 6 * 1024 * 1024;
 
 export interface ResolvedCanvasMedia {
   videoUrl: string;
@@ -24,6 +24,14 @@ const lookupCache = new Map<string, CacheRecord>();
 const inflightLookups = new Map<string, Promise<ResolvedCanvasMedia | null>>();
 const blobCache = new Map<string, Blob>();
 const inflightBlobs = new Map<string, { controller: AbortController; promise: Promise<Blob> }>();
+
+export function clearCanvasBlobCache() {
+  blobCache.clear();
+  for (const entry of inflightBlobs.values()) {
+    entry.controller.abort();
+  }
+  inflightBlobs.clear();
+}
 
 try {
   const raw = sessionStorage.getItem(STORAGE_KEY);

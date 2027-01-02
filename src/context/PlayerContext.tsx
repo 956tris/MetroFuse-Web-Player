@@ -1,5 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { audioEngine, EQ_PRESETS, type AudioEngineSnapshot } from '../lib/audioEngine';
+import {
+  analyzeAudioBlobForAutomix,
+  computeAutomixTransition,
+  getAllCachedMixAnalyses,
+  getCachedMixAnalysis,
+  sortTracksHarmonically,
+  type AutomixStyle,
+  type AutomixTransitionPlan,
+  type TrackMixAnalysis,
+} from '../lib/automixEngine';
 import { detectExactCodec, formatBadgeLabel, inspectAudioFile } from '../lib/audioInspector';
 import { applyTheme } from '../lib/colorTheme';
 import { generateDemoTracks } from '../lib/demoTracks';
@@ -162,6 +172,15 @@ interface PlayerContextValue {
   applyEqPreset: (presetId: string) => void;
   setEqBandGain: (bandIndex: number, db: number) => void;
 
+  // Automix (DJ Transitions)
+  automixEnabled: boolean;
+  setAutomixEnabled: (enabled: boolean) => void;
+  automixStyle: AutomixStyle;
+  setAutomixStyle: (style: AutomixStyle) => void;
+  trackMixAnalyses: Record<string, TrackMixAnalysis>;
+  activeTransitionPlan: AutomixTransitionPlan | null;
+  sortQueueHarmonically: () => void;
+
   // Lyrics
   lyrics: LyricsDocument | null;
   lyricsCandidates: LyricsDocument[];
@@ -224,6 +243,8 @@ interface SavedPrefs {
   eqEnabled?: boolean;
   eqPresetId?: string;
   eqGains?: number[];
+  automixEnabled?: boolean;
+  automixStyle?: AutomixStyle;
   homeSelection?: string;
 }
 
@@ -354,6 +375,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [videoMaxHeight, setVideoMaxHeightState] = useState<number>(initialPrefs.videoMaxHeight ?? 1080);
 
   const [eqEnabled, setEqEnabledState] = useState<boolean>(initialPrefs.eqEnabled ?? true);
+  const [automixEnabled, setAutomixEnabledState] = useState<boolean>(initialPrefs.automixEnabled ?? false);
+  const [automixStyle, setAutomixStyleState] = useState<AutomixStyle>(initialPrefs.automixStyle ?? 'smooth');
+  const [trackMixAnalyses, setTrackMixAnalyses] = useState<Record<string, TrackMixAnalysis>>(() =>
+    getAllCachedMixAnalyses(),
+  );
+  const [activeTransitionPlan, setActiveTransitionPlan] = useState<AutomixTransitionPlan | null>(null);
+  const analyzingTrackIdsRef = useRef<Set<string>>(new Set());
   const [eqPresetId, setEqPresetId] = useState<string>(initialPrefs.eqPresetId ?? 'flat');
   const [eqGains, setEqGains] = useState<number[]>(initialPrefs.eqGains ?? EQ_PRESETS[0].gains.slice());
 
@@ -663,6 +691,91 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    audioEngine.setAutomixEnabled(automixEnabled);
+    audioEngine.setAutomixStyle(automixStyle);
+    if (!automixEnabled) {
+      setActiveTransitionPlan(null);
+      audioEngine.setNextTransitionPlan(null);
+    }
+  }, [automixEnabled, automixStyle]);
+
+  const setAutomixEnabled = useCallback((enabled: boolean) => {
+    setAutomixEnabledState(enabled);
+    savePrefs({ automixEnabled: enabled });
+  }, []);
+
+  const setAutomixStyle = useCallback((style: AutomixStyle) => {
+    setAutomixStyleState(style);
+    savePrefs({ automixStyle: style });
+  }, []);
+
+  const analyzeTrackForAutomix = useCallback(async (track: Track): Promise<TrackMixAnalysis | null> => {
+    const existing = getCachedMixAnalysis(track.id);
+    if (existing) {
+      setTrackMixAnalyses((prev) => (prev[track.id] ? prev : { ...prev, [track.id]: existing }));
+      return existing;
+    }
+    if (analyzingTrackIdsRef.current.has(track.id)) return null;
+    analyzingTrackIdsRef.current.add(track.id);
+    try {
+      let blob: Blob | undefined = await storageDb.getAudioBlob(track.id);
+      if (!blob) {
+        const cached = await storageDb.getCachedAudio(track.id);
+        blob = cached?.blob;
+      }
+      if (!blob) return null;
+      const buf = await blob.arrayBuffer();
+      const analysis = await analyzeAudioBlobForAutomix(
+        track.id,
+        buf,
+        track.durationMs > 0 ? track.durationMs / 1000 : undefined,
+      );
+      if (!analysis) return null;
+      setTrackMixAnalyses((prev) => ({ ...prev, [track.id]: analysis }));
+      return analysis;
+    } catch {
+      return null;
+    } finally {
+      analyzingTrackIdsRef.current.delete(track.id);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!automixEnabled || !currentTrack) {
+      setActiveTransitionPlan(null);
+      audioEngine.setNextTransitionPlan(null);
+      return;
+    }
+    const nextItem = queue[queueIndex + 1] ?? null;
+    let cancelled = false;
+    void (async () => {
+      const fromAnalysis = await analyzeTrackForAutomix(currentTrack);
+      const toAnalysis = nextItem ? await analyzeTrackForAutomix(nextItem) : null;
+      if (cancelled) return;
+      if (fromAnalysis && toAnalysis) {
+        const plan = computeAutomixTransition(fromAnalysis, toAnalysis, automixStyle);
+        setActiveTransitionPlan(plan);
+        audioEngine.setNextTransitionPlan(plan);
+      } else {
+        setActiveTransitionPlan(null);
+        audioEngine.setNextTransitionPlan(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [automixEnabled, automixStyle, currentTrack, queue, queueIndex, analyzeTrackForAutomix]);
+
+  const sortQueueHarmonically = useCallback(() => {
+    const q = queueRef.current;
+    const idx = queueIndexRef.current;
+    if (q.length <= 2 || idx < 0) return;
+    const sorted = sortTracksHarmonically(q, trackMixAnalyses, idx);
+    setQueue(sorted);
+    showToast('Queue sorted harmonically by Camelot key & BPM');
+  }, [trackMixAnalyses, showToast]);
 
   const loadHomeForSelection = useCallback(async (selection: string, continuation: string | null = null) => {
     if (selection === 'offline') {
@@ -1788,6 +1901,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setEqEnabled,
     applyEqPreset,
     setEqBandGain,
+    automixEnabled,
+    setAutomixEnabled,
+    automixStyle,
+    setAutomixStyle,
+    trackMixAnalyses,
+    activeTransitionPlan,
+    sortQueueHarmonically,
     lyrics,
     lyricsCandidates,
     lyricsLoading,
