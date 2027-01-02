@@ -462,6 +462,53 @@ export async function analyzeAudioBlobForAutomix(
   return analysis;
 }
 
+const STREAM_SLICE_BYTES = 1_572_864; // 1.5 MiB head slice (~20-60s Opus/MP3/AAC)
+const MAX_STREAM_RESPONSE_BYTES = 6 * 1024 * 1024;
+
+/**
+ * Lightweight Range-fetch analyzer for live streams (first play before IndexedDB caching).
+ * Fetches at most 1.5 MiB (or skips HLS playlists / oversized responses) and fails silently
+ * returning null if partial bytes are not decodable (e.g. MP4 with moov atom at EOF).
+ */
+export async function analyzeStreamUrlForAutomix(
+  trackId: string,
+  url: string,
+  options?: { useProxy?: boolean; durationSecHint?: number; signal?: AbortSignal },
+): Promise<TrackMixAnalysis | null> {
+  const cached = getCachedMixAnalysis(trackId);
+  if (cached) return cached;
+  if (!url || /\.m3u8(\?|$)/i.test(url)) return null;
+
+  const isRemote = /^https?:\/\//i.test(url);
+  const effectiveUrl =
+    isRemote && options?.useProxy ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
+
+  const timeoutSignal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(8000)
+      : undefined;
+  const signal = options?.signal ?? timeoutSignal;
+
+  try {
+    const res = await fetch(effectiveUrl, {
+      headers: { Range: `bytes=0-${STREAM_SLICE_BYTES - 1}` },
+      mode: 'cors',
+      signal,
+    });
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (/mpegurl|vnd\.apple\.mpegurl|json|text\/html/i.test(ct)) return null;
+    const cl = Number(res.headers.get('content-length') || 0);
+    if (cl > MAX_STREAM_RESPONSE_BYTES) return null;
+
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > MAX_STREAM_RESPONSE_BYTES) return null;
+    return await analyzeAudioBlobForAutomix(trackId, buf, options?.durationSecHint);
+  } catch {
+    return null;
+  }
+}
+
 function alignToBeat(timeSec: number, bpm: number, beatOffsetSec: number): number {
   const period = 60 / Math.max(40, bpm);
   const idx = Math.round((timeSec - beatOffsetSec) / period);

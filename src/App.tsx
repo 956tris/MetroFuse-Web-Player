@@ -9,6 +9,7 @@ import {
   Maximize2,
   Menu,
   Moon,
+  Music2,
   PanelLeftClose,
   Puzzle,
   RefreshCw,
@@ -37,7 +38,9 @@ import { StatsView } from './components/StatsView';
 import { TurnstileModal } from './components/TurnstileModal';
 import { PlayerProvider, usePlayer, type NavTab } from './context/PlayerContext';
 import { pluginRuntime } from './lib/pluginRuntime';
+import { type AppInterface, loadAppInterface, saveAppInterface } from './lib/appInterface';
 import './App.css';
+import './styles/appInterfaces.css';
 
 function MetroFuseDesktopShell() {
   const {
@@ -48,6 +51,7 @@ function MetroFuseDesktopShell() {
     setSettingsOpen,
     openPluginLogin,
     tracks,
+    playQueue,
     plugins,
     homeFrontends,
     homeSelection,
@@ -67,11 +71,23 @@ function MetroFuseDesktopShell() {
   const activeFrontend = homeFrontends.find((f) => f.pluginId === homeSelection) ?? null;
   const activeLoginInfo = homeSelection !== 'offline' ? pluginRuntime.getPluginLoginInfo(homeSelection) : null;
 
-  const [railExpanded, setRailExpanded] = useState(false);
+  const [appInterface, setAppInterface] = useState(loadAppInterface);
+  const [railPreference, setRailExpanded] = useState<boolean>();
+  const railExpanded = railPreference ?? appInterface !== 'default';
+  const chooseInterface = (value: AppInterface) => {
+    setAppInterface(value);
+    setRailExpanded(undefined);
+    saveAppInterface(value);
+  };
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [sidePaneWidth, setSidePaneWidth] = useState(360);
   const quickImportRef = useRef<HTMLInputElement | null>(null);
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
+    else void document.exitFullscreen?.().catch(() => {});
+  };
 
   const startPaneResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -167,7 +183,7 @@ function MetroFuseDesktopShell() {
             : '';
 
   return (
-    <div className="desktop-window">
+    <div className="desktop-window" data-interface={appInterface}>
       {/* CustomTitleBar (TopBar.kt — 48dp height, surfaceContainer) */}
       <header className="desktop-titlebar">
         <div className="titlebar-left">
@@ -199,6 +215,11 @@ function MetroFuseDesktopShell() {
         </div>
 
         <div className="titlebar-center">
+          {appInterface === 'metroflow' && (
+            <button className="interface-home icon-btn" aria-label="Home" onClick={() => setActiveTab('home')}>
+              <Home size={20} />
+            </button>
+          )}
           <form
             className="titlebar-search"
             onSubmit={(e) => {
@@ -209,6 +230,7 @@ function MetroFuseDesktopShell() {
             <Search size={15} style={{ color: 'var(--md-on-surface-variant)', flexShrink: 0 }} />
             <input
               type="text"
+              aria-label="Search music"
               placeholder={activeFrontend ? `Search ${activeFrontend.title}...` : 'Search local music...'}
               value={globalSearchQuery}
               onChange={(e) => {
@@ -261,10 +283,7 @@ function MetroFuseDesktopShell() {
             className="icon-btn"
             title="Toggle fullscreen"
             aria-label="Fullscreen"
-            onClick={() => {
-              if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
-              else void document.exitFullscreen?.().catch(() => {});
-            }}
+            onClick={toggleFullscreen}
           >
             <Maximize2 size={15} />
           </button>
@@ -360,16 +379,47 @@ function MetroFuseDesktopShell() {
           >
             <Moon size={17} /> Pure black: {pureBlack ? 'On' : 'Off'}
           </button>
+          {appInterface !== 'default' && (
+            <div className="interface-mobile-actions">
+              <button className="account-menu-row" onClick={() => {
+                setAccountMenuOpen(false);
+                quickImportRef.current?.click();
+              }}>
+                <Upload size={17} /> Import local audio
+              </button>
+              <button className="account-menu-row" onClick={() => {
+                setAccountMenuOpen(false);
+                toggleFullscreen();
+              }}>
+                <Maximize2 size={17} /> Toggle fullscreen
+              </button>
+              <button className="account-menu-row" onClick={() => {
+                setAccountMenuOpen(false);
+                if (activeTab === 'library') void refreshPluginLibrary(false);
+                else void refreshHomeShelves();
+              }}>
+                <RefreshCw size={17} /> Refresh
+              </button>
+            </div>
+          )}
         </div>
       )}
+
+      {appInterface === 'roselight' && <PlayerBar appInterface={appInterface} />}
 
       {/* Body: Collapsible WideNavigationRail + Rounded Content & Supporting Panes */}
       <div className="desktop-body">
         <nav className={`desktop-rail ${railExpanded ? 'expanded' : ''}`} aria-label="Navigation rail">
           <div className="rail-header">
+            {railExpanded && appInterface !== 'default' && (
+              <span className="interface-rail-title">
+                {appInterface === 'roselight' && <Music2 size={19} aria-hidden="true" />}
+                {appInterface === 'roselight' ? 'Roselight' : 'Your library'}
+              </span>
+            )}
             <button
               className="icon-btn"
-              onClick={() => setRailExpanded((e) => !e)}
+              onClick={() => setRailExpanded(!railExpanded)}
               title={railExpanded ? 'Collapse navigation' : 'Expand navigation'}
               aria-label="Toggle navigation rail"
             >
@@ -383,6 +433,7 @@ function MetroFuseDesktopShell() {
               <button
                 key={item.id}
                 className={`rail-item ${isActive ? 'active' : ''}`}
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => setActiveTab(item.id)}
               >
                 <span className="rail-pill">{item.icon}</span>
@@ -391,12 +442,25 @@ function MetroFuseDesktopShell() {
               </button>
             );
           })}
+          {railExpanded && appInterface === 'metroflow' && tracks.length > 0 && (
+            <ul className="interface-library" aria-label="Local tracks">
+              {tracks.slice(0, 12).map((track, index) => (
+                <li key={track.id}>
+                  <button type="button" onClick={() => void playQueue(tracks, index)}>
+                    {track.artworkUrl ? <img src={track.artworkUrl} alt="" loading="lazy" /> : <Music2 size={18} aria-hidden="true" />}
+                    <span><strong>{track.title}</strong><small>{track.artist}</small></span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </nav>
 
         <div className="desktop-panes-row">
           {/* StandardContentSurface (16dp rounded colorScheme.surface) */}
-          <main className="desktop-content-surface">
+          <main className="desktop-content-surface" data-page={activeTab}>
             <div key={activeTab} className="screen-transition">
+              {appInterface === 'roselight' && activeTab === 'home' && <h1 className="interface-page-title">Home</h1>}
               {activeTab === 'home' && <HomeView />}
               {activeTab === 'library' && <LibraryView />}
               {activeTab === 'history' && <HistoryView />}
@@ -450,7 +514,7 @@ function MetroFuseDesktopShell() {
       </div>
 
       {/* StandardBottomPlayer */}
-      <PlayerBar />
+      {appInterface !== 'roselight' && <PlayerBar appInterface={appInterface} />}
 
       {/* Mobile Navigation Bar */}
       <nav className="mobile-nav" aria-label="Mobile Navigation">
@@ -468,7 +532,7 @@ function MetroFuseDesktopShell() {
 
       {/* Overlays matching Desktop FullscreenPlayerView, SettingsOverlay & ProxiedLoginModal */}
       <NowPlayingOverlay />
-      <SettingsOverlay />
+      <SettingsOverlay appInterface={appInterface} onInterfaceChange={chooseInterface} />
       <ProxiedLoginModal />
       <TurnstileModal />
 

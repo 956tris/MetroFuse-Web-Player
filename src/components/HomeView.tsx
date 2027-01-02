@@ -181,7 +181,7 @@ export function HomeView() {
             .filter((t): t is NonNullable<typeof t> => Boolean(t));
 
           return (
-            <section key={`${shelf.pluginId}-${shelf.title}-${idx}`} style={{ marginBottom: 26 }}>
+            <section className="catalog-shelf" key={`${shelf.pluginId}-${shelf.title}-${idx}`} style={{ marginBottom: 26 }}>
               <div className="section-bar">
                 <h2 className="section-heading">{shelf.title}</h2>
                 {shelfTracks.length > 0 && (

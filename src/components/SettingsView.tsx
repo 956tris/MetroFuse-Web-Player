@@ -17,6 +17,7 @@ import { usePlayer, type PlayerBackgroundStyle } from '../context/PlayerContext'
 import type { AudioQualityPreset, ThemeMode } from '../types/models';
 import { AudioPriorityLadder } from './AudioPriorityLadder';
 import { EqualizerPanel } from './EqualizerPanel';
+import type { AppInterface } from '../lib/appInterface';
 
 type SettingsSection = 'appearance' | 'player' | 'discord' | 'local' | 'shortcuts' | 'about';
 
@@ -40,7 +41,10 @@ const QUALITY_OPTIONS: AudioQualityPreset[] = ['AUTO', 'HIGH', 'MP4', 'LOW'];
  * Mirrors MetroFuse Desktop SettingsOverlay.kt:
  * Centered 24dp rounded Material 3 Dialog with left category sidebar and scrollable settings pane.
  */
-export function SettingsOverlay() {
+export function SettingsOverlay({ appInterface, onInterfaceChange }: {
+  appInterface: AppInterface;
+  onInterfaceChange: (value: AppInterface) => void;
+}) {
   const {
     settingsOpen,
     setSettingsOpen,
@@ -117,7 +121,14 @@ export function SettingsOverlay() {
           {section === 'appearance' && (
             <>
               <h2 style={{ margin: 0, fontSize: '1.2rem' }}>Appearance</h2>
-
+              <label className="surface-card interface-setting">
+                <span>App interface</span>
+                <select value={appInterface} onChange={(event) => onInterfaceChange(event.currentTarget.value as AppInterface)}>
+                  <option value="default">MetroFuse</option>
+                  <option value="roselight">Roselight</option>
+                  <option value="metroflow">MetroFlow</option>
+                </select>
+              </label>
               <label className="surface-card">
                 <input type="checkbox" checked={appleCovers} onChange={(event) => setAppleCovers(event.target.checked)} />
                 {' '}Apple Music animated covers in the player

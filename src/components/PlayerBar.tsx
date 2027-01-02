@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { ChevronUp, Heart, Music2, Radio, Share2, ThumbsDown, Tv } from 'lucide-react';
 import { usePlayer, type DrawerTab } from '../context/PlayerContext';
+import type { AppInterface } from '../lib/appInterface';
 import { formatDuration } from '../lib/formatters';
 import { AnimatedAlbumCover } from './AnimatedAlbumCover';
 import { AudioQualityBadge } from './AudioQualityBadge';
@@ -16,7 +17,7 @@ import { WavySlider } from './WavySlider';
  * - Center: M3E spring-weight `PlayerPrimaryControls`
  * - Right: M3E `PlayerConnectedControls` with hover/scroll vertical Volume popup
  */
-export function PlayerBar() {
+export function PlayerBar({ appInterface }: { appInterface: AppInterface }) {
   const {
     currentTrack,
     nowPlayingOpen,
@@ -49,7 +50,13 @@ export function PlayerBar() {
 
   const coverRef = useRef<HTMLButtonElement | null>(null);
 
-  if (!currentTrack) return null;
+  if (!currentTrack) {
+    return appInterface === 'roselight' ? (
+      <footer className="desktop-bottom-player interface-idle-player" aria-label="Playback">
+        <Music2 size={18} aria-hidden="true" /> Nothing playing
+      </footer>
+    ) : null;
+  }
 
   const toggleDrawer = (tab: Exclude<DrawerTab, null>) => {
     setDrawerTab(drawerTab === tab ? null : tab);
@@ -63,16 +70,30 @@ export function PlayerBar() {
   const duration = engineState.durationMs || currentTrack.durationMs || 0;
 
   return (
-    <footer className="desktop-bottom-player" role="region" aria-label="Bottom Player">
+    <footer className="desktop-bottom-player" aria-label="Playback">
       <div className="bottom-progress-strip">
         <span className="progress-time-label">{formatDuration(engineState.currentTimeMs)}</span>
-        <WavySlider
-          value={engineState.currentTimeMs}
-          max={Math.max(1, duration)}
-          isPlaying={engineState.isPlaying}
-          onSeek={seek}
-          height={22}
-        />
+        {appInterface === 'default' ? (
+          <WavySlider
+            value={engineState.currentTimeMs}
+            max={Math.max(1, duration)}
+            isPlaying={engineState.isPlaying}
+            onSeek={seek}
+            height={22}
+          />
+        ) : (
+          <input
+            className="interface-seek"
+            type="range"
+            aria-label="Playback position"
+            aria-valuetext={formatDuration(engineState.currentTimeMs)}
+            min={0}
+            max={Math.max(1, duration)}
+            value={engineState.currentTimeMs}
+            disabled={duration <= 0}
+            onChange={(event) => seek(event.currentTarget.valueAsNumber)}
+          />
+        )}
         <span className="progress-time-label">{formatDuration(duration)}</span>
       </div>
 

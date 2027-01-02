@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { audioEngine, EQ_PRESETS, type AudioEngineSnapshot } from '../lib/audioEngine';
 import {
   analyzeAudioBlobForAutomix,
+  analyzeStreamUrlForAutomix,
   computeAutomixTransition,
   getAllCachedMixAnalyses,
   getCachedMixAnalysis,
@@ -381,8 +382,22 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     getAllCachedMixAnalyses(),
   );
   const [activeTransitionPlan, setActiveTransitionPlan] = useState<AutomixTransitionPlan | null>(null);
+  const [resolvedStreamVersion, setResolvedStreamVersion] = useState(0);
   const analyzingTrackIdsRef = useRef<Set<string>>(new Set());
   const preloadedNextFormatRef = useRef<{ trackId: string; format?: AudioFormatInfo } | null>(null);
+  const resolvedStreamUrlsRef = useRef<Map<string, { url: string; useProxy: boolean }>>(new Map());
+
+  const rememberResolvedStreamUrl = useCallback((trackId: string, url: string, useProxy: boolean) => {
+    if (!url || /^blob:/i.test(url) || /\.m3u8(\?|$)/i.test(url)) return;
+    const map = resolvedStreamUrlsRef.current;
+    map.set(trackId, { url, useProxy });
+    while (map.size > 20) {
+      const oldest = map.keys().next().value;
+      if (!oldest) break;
+      map.delete(oldest);
+    }
+    setResolvedStreamVersion((v) => v + 1);
+  }, []);
   const [eqPresetId, setEqPresetId] = useState<string>(initialPrefs.eqPresetId ?? 'flat');
   const [eqGains, setEqGains] = useState<number[]>(initialPrefs.eqGains ?? EQ_PRESETS[0].gains.slice());
 
@@ -726,13 +741,26 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         const cached = await storageDb.getCachedAudio(track.id);
         blob = cached?.blob;
       }
-      if (!blob) return null;
-      const buf = await blob.arrayBuffer();
-      const analysis = await analyzeAudioBlobForAutomix(
-        track.id,
-        buf,
-        track.durationMs > 0 ? track.durationMs / 1000 : undefined,
-      );
+      if (blob) {
+        const buf = await blob.arrayBuffer();
+        const analysis = await analyzeAudioBlobForAutomix(
+          track.id,
+          buf,
+          track.durationMs > 0 ? track.durationMs / 1000 : undefined,
+        );
+        if (!analysis) return null;
+        setTrackMixAnalyses((prev) => ({ ...prev, [track.id]: analysis }));
+        return analysis;
+      }
+      // Fallback for live streams on first play: bounded 1.5 MiB Range-slice analysis
+      const streamInfo =
+        resolvedStreamUrlsRef.current.get(track.id) ??
+        (track.streamUrl ? { url: track.streamUrl, useProxy: proxyRef.current } : undefined);
+      if (!streamInfo) return null;
+      const analysis = await analyzeStreamUrlForAutomix(track.id, streamInfo.url, {
+        useProxy: streamInfo.useProxy,
+        durationSecHint: track.durationMs > 0 ? track.durationMs / 1000 : undefined,
+      });
       if (!analysis) return null;
       setTrackMixAnalyses((prev) => ({ ...prev, [track.id]: analysis }));
       return analysis;
@@ -767,7 +795,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [automixEnabled, automixStyle, currentTrack, queue, queueIndex, analyzeTrackForAutomix]);
+  }, [automixEnabled, automixStyle, currentTrack, queue, queueIndex, resolvedStreamVersion, analyzeTrackForAutomix]);
 
   const sortQueueHarmonically = useCallback(() => {
     const q = queueRef.current;
@@ -881,6 +909,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         });
         if (ok && !cancelled) {
           preloadedNextFormatRef.current = { trackId: nextItem.id, format };
+          rememberResolvedStreamUrl(nextItem.id, stream.locator, !bypassProxy && proxyRef.current);
         }
       } catch {
         // Non-fatal: normal playTrack fallback will resolve when advancing
@@ -1270,6 +1299,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           played = true;
           setStartedTrackId(track.id);
           playedPluginId = resolved.pluginId;
+          if (!isHls) {
+            rememberResolvedStreamUrl(track.id, stream.locator, bypassProxy ? false : proxyRef.current);
+          }
           probeFlacStreamInfo(stream.locator, resolvedFormat, resolvedDurationMs, bypassProxy);
           break;
         }

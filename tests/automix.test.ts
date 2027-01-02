@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   analyzePcmForAutomix,
+  analyzeStreamUrlForAutomix,
   camelotDistance,
   computeAutomixTransition,
   isHarmonicallyCompatible,
@@ -183,5 +184,28 @@ describe('automixEngine', () => {
 
     const sorted = sortTracksHarmonically(tracks, analyses, 0);
     expect(sorted.map((t) => t.id)).toEqual(['anchor', 'compat1', 'compat2', 'far']);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('sends a bounded Range header and fails gracefully for non-decodable or HLS streams', async () => {
+    expect(await analyzeStreamUrlForAutomix('hls-1', 'https://example.com/live.m3u8')).toBeNull();
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(new Uint8Array([0, 1, 2, 3]), {
+        status: 206,
+        headers: { 'content-type': 'audio/mpeg', 'content-length': '4' },
+      }),
+    );
+    const res = await analyzeStreamUrlForAutomix('stream-1', 'https://cdn.example.com/song.mp3', {
+      useProxy: true,
+    });
+    expect(res).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [calledUrl, calledInit] = fetchSpy.mock.calls[0];
+    expect(String(calledUrl)).toContain('/api/proxy?url=');
+    expect((calledInit?.headers as Record<string, string>)?.Range).toBe('bytes=0-1572863');
   });
 });
