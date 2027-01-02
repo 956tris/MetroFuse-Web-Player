@@ -222,6 +222,18 @@ export class MetroFuseAudioEngine {
     });
     audio.addEventListener('error', () => {
       if (!isActive() || this.swapping || this.crossfading) return;
+      const err = audio.error;
+      const host = (() => { try { return this.activeLoadUrl ? new URL(this.activeLoadUrl).hostname : 'none'; } catch { return 'invalid'; } })();
+      const bufEnd = audio.buffered.length > 0 ? audio.buffered.end(audio.buffered.length - 1) : 0;
+      console.warn('[AudioEngine] media_error', {
+        code: err?.code ?? null,
+        msg: err?.message ?? '',
+        readyState: audio.readyState,
+        networkState: audio.networkState,
+        currentTimeSec: Number((audio.currentTime || 0).toFixed(2)),
+        bufferedEndSec: Number(bufEnd.toFixed(2)),
+        urlHost: host,
+      });
       this.clearStallWatchdog();
       this.handleNetworkFailure();
     });
@@ -368,8 +380,18 @@ export class MetroFuseAudioEngine {
       this.stallWatchdogTimer = null;
       if (this.swapping || this.crossfading || this.recoveringStream) return;
       if (this.active.audio.paused) return;
+      const a = this.active.audio;
+      const host = (() => { try { return this.activeLoadUrl ? new URL(this.activeLoadUrl).hostname : 'none'; } catch { return 'invalid'; } })();
+      const bufEnd = a.buffered.length > 0 ? a.buffered.end(a.buffered.length - 1) : 0;
+      console.warn('[AudioEngine] stall_watchdog_fired', {
+        readyState: a.readyState,
+        networkState: a.networkState,
+        currentTimeSec: Number((a.currentTime || 0).toFixed(2)),
+        bufferedEndSec: Number(bufEnd.toFixed(2)),
+        urlHost: host,
+      });
       this.handleNetworkFailure();
-    }, 2200);
+    }, 5000);
   }
 
   private withWorkerRetryParam(rawUrl: string): string {
@@ -392,6 +414,9 @@ export class MetroFuseAudioEngine {
       this.stoppedByNetworkError = true;
       this.clearNetRetryTimer();
       this.patch({ loading: true, error: null });
+      console.warn('[AudioEngine] retry_attempt_1_fresh_relay', {
+        resumeAtSec: Number(Math.max(0, this.lastKnownTimeSec).toFixed(2)),
+      });
       this.netRetryTimer = window.setTimeout(() => {
         this.netRetryTimer = null;
         void this.retryActiveDeckFromLastPosition(true);
@@ -404,6 +429,9 @@ export class MetroFuseAudioEngine {
       this.clearNetRetryTimer();
       this.patch({ loading: true, error: null });
       const resumeAtSec = Math.max(0, this.lastKnownTimeSec);
+      console.warn('[AudioEngine] retry_attempt_2_reresolve', {
+        resumeAtSec: Number(resumeAtSec.toFixed(2)),
+      });
       this.netRetryTimer = window.setTimeout(() => {
         this.netRetryTimer = null;
         if (this.swapping || this.crossfading || this.recoveringStream) return;
