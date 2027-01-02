@@ -1341,19 +1341,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       let playedPluginId: string | undefined;
       let lastError: { code?: string; message?: string } | undefined;
 
-      for (let attempt = 0; attempt < 3; attempt++) {
+      const maxAttempts = Math.max(4, (fastPlan?.orderedPluginIds.length ?? 3) + 1);
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (myGen !== playbackGenRef.current) return;
-        const useFastFirst = attempt === 0 && fastPlan && !failedPlugins.includes(fastPlan.fastPluginId);
+        const remainingFast = fastPlan ? fastPlan.fastPluginIds.filter((id) => !failedPlugins.includes(id)) : [];
         const resolved = await pluginRuntime.resolveAudioStream(
           track,
           effectiveQuality,
           failedPlugins,
-          useFastFirst ? [fastPlan.fastPluginId] : undefined,
+          remainingFast.length > 0 ? remainingFast : undefined,
         );
         if (myGen !== playbackGenRef.current) return;
         if (!resolved.stream?.locator) {
-          if (useFastFirst) {
-            failedPlugins.push(fastPlan.fastPluginId);
+          if (remainingFast.length > 0) {
+            failedPlugins.push(...remainingFast);
             continue;
           }
           lastError = resolved.error;
@@ -1399,14 +1400,17 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      // Deferred sequential lossless upgrade (only if we started on the fast lower-tier source)
-      if (
-        played &&
-        !skipUpgradeForNetwork &&
-        fastPlan &&
-        playedPluginId === fastPlan.fastPluginId &&
-        fastPlan.upgradePluginIds.length > 0
-      ) {
+      // Deferred sequential lossless upgrade: only upgrade if a lossless source sits ABOVE the
+      // fast source that actually started playback (e.g. #1 missed, #3 started, #2 is FLAC).
+      const upgradePluginIds =
+        effectiveQuality === 'LOW' || skipUpgradeForNetwork || !fastPlan || !playedPluginId
+          ? []
+          : fastPlan.losslessPluginIds.filter(
+              (id) =>
+                !failedPlugins.includes(id) &&
+                fastPlan.orderedPluginIds.indexOf(id) < fastPlan.orderedPluginIds.indexOf(playedPluginId),
+            );
+      if (played && upgradePluginIds.length > 0) {
         upgradeTimerRef.current = window.setTimeout(() => {
           upgradeTimerRef.current = null;
           if (myGen !== playbackGenRef.current) return;
@@ -1415,7 +1419,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
               track,
               effectiveQuality,
               failedPlugins,
-              fastPlan.upgradePluginIds,
+              upgradePluginIds,
             );
             if (myGen !== playbackGenRef.current || !upgraded.stream?.locator) return;
             const upStream = upgraded.stream;

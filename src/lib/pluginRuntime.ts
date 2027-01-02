@@ -541,21 +541,30 @@ export class MetroFusePluginRuntime {
 
   /**
    * Computes a sequential (non-racing) fast-start + deferred lossless upgrade plan.
-   * Only kicks in when a faster active audio plugin sits behind a higher-priority/lossless plugin.
+   * Activates whenever any active lossless source coexists with any non-lossless source
+   * (even when the lossless source is not #1 in priority order), so slow FLAC lookups
+   * never block playback start after a miss or timeout on a higher-priority source.
    */
   getFastStartPlan(
     track: Track,
     preset: AudioQualityPreset = 'HIGH',
-  ): { fastPluginId: string; upgradePluginIds: string[] } | null {
+  ): { fastPluginIds: string[]; orderedPluginIds: string[]; losslessPluginIds: string[] } | null {
     if (preset === 'MP4') return null;
     const providers = this.getAudioSourceProviders().filter((p) => p.enabled && p.running);
     if (providers.length < 2) return null;
 
-    const top = providers[0];
-    if (!top.lossless) return null;
+    const losslessProviders = providers.filter((p) => p.lossless);
+    const nonLosslessProviders = providers.filter((p) => !p.lossless);
+    if (losslessProviders.length === 0 || nonLosslessProviders.length === 0) return null;
 
-    const topSpeed = this.getAudioSpeedMs(top.pluginId);
-    // Estimate unknown speed: lossless relay sources default higher than direct/track-owner sources.
+    const hasSlowLossless =
+      preset === 'LOW' ||
+      losslessProviders.some((p) => {
+        const speed = this.getAudioSpeedMs(p.pluginId);
+        return speed == null || speed > 900;
+      });
+    if (!hasSlowLossless) return null;
+
     const estimateSpeed = (item: AudioSourcePriorityItem) => {
       const measured = this.getAudioSpeedMs(item.pluginId);
       if (measured != null) return measured;
@@ -564,27 +573,16 @@ export class MetroFusePluginRuntime {
       return 1200;
     };
 
-    const topEst = topSpeed ?? 2800;
-    if (preset !== 'LOW' && topSpeed != null && topSpeed <= 900) return null;
+    const fastOrdered =
+      this.audioPriority.length > 0
+        ? nonLosslessProviders
+        : [...nonLosslessProviders].sort((a, b) => estimateSpeed(a) - estimateSpeed(b));
 
-    const candidates = providers
-      .slice(1)
-      .filter((p) => !p.lossless)
-      .map((p) => ({ id: p.pluginId, est: estimateSpeed(p) }))
-      .sort((a, b) => a.est - b.est);
-    const fastest = candidates[0];
-    if (!fastest || (preset !== 'LOW' && fastest.est + 400 >= topEst)) return null;
-
-    // On LOW (slow/constrained network), start on the fastest non-lossless source and skip FLAC upgrades.
-    const upgradePluginIds =
-      preset === 'LOW'
-        ? []
-        : providers
-            .slice(0, providers.findIndex((p) => p.pluginId === fastest.id))
-            .map((p) => p.pluginId);
-    if (preset !== 'LOW' && upgradePluginIds.length === 0) return null;
-
-    return { fastPluginId: fastest.id, upgradePluginIds };
+    return {
+      fastPluginIds: fastOrdered.map((p) => p.pluginId),
+      orderedPluginIds: providers.map((p) => p.pluginId),
+      losslessPluginIds: losslessProviders.map((p) => p.pluginId),
+    };
   }
 
   getAudioSourceProviders(): AudioSourcePriorityItem[] {
@@ -1827,12 +1825,20 @@ export class MetroFusePluginRuntime {
         providers.push({ state: st, providerId, resolve: entry.resolve, lossless: entry.lossless, ownerRank, priorityRank });
       }
     }
-    providers.sort((a, b) => {
-      if (!allowed && !preferLossless && a.lossless !== b.lossless) return a.lossless ? 1 : -1;
-      if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
-      if (preferLossless && a.lossless !== b.lossless) return a.lossless ? -1 : 1;
-      return a.ownerRank - b.ownerRank;
-    });
+    if (allowed && onlyPluginIds && onlyPluginIds.length > 0) {
+      providers.sort((a, b) => {
+        const ai = onlyPluginIds.indexOf(a.state.record.id);
+        const bi = onlyPluginIds.indexOf(b.state.record.id);
+        return (ai >= 0 ? ai : Number.MAX_SAFE_INTEGER) - (bi >= 0 ? bi : Number.MAX_SAFE_INTEGER);
+      });
+    } else {
+      providers.sort((a, b) => {
+        if (!allowed && !preferLossless && a.lossless !== b.lossless) return a.lossless ? 1 : -1;
+        if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
+        if (preferLossless && a.lossless !== b.lossless) return a.lossless ? -1 : 1;
+        return a.ownerRank - b.ownerRank;
+      });
+    }
 
     let lastError: AudioResolveResult['error'];
     const nonRetryableCodes = new Set([
