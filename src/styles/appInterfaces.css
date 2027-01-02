@@ -342,10 +342,10 @@
 [data-interface='roselight'] .reference-player {
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas: 'transport track actions' 'transport timeline actions';
-  min-height: 66px;
+  min-height: 56px;
   gap: 0 16px;
   padding-block: 5px;
-  margin: 5px 9px;
+  margin: 10px 20px;
   overflow: hidden;
   border-radius: 99px;
 }
@@ -443,25 +443,27 @@
     border-right: 1px solid var(--md-outline-variant);
   }
 
+  [data-interface='roselight'] .desktop-rail.expanded { width: 260px; }
+
   [data-interface='roselight'] .desktop-content-surface {
     border-radius: 0;
-    padding: 28px clamp(20px, 3vw, 48px) 36px;
+    padding: 32px 40px 36px;
   }
 
-  [data-interface='roselight'] .catalog-shelf:first-child .card-grid {
+  [data-interface='roselight'] .catalog-shelf.is-editorial .card-grid {
     grid-auto-flow: column;
-    grid-auto-columns: calc((100% - 16px) / 2);
+    grid-auto-columns: calc((100% - 20px) / 2);
     grid-template-columns: none;
-    gap: 16px;
+    gap: 20px;
     overflow-x: auto;
     scroll-snap-type: x proximity;
   }
 
-  [data-interface='roselight'] .catalog-shelf:first-child .media-card {
+  [data-interface='roselight'] .catalog-shelf.is-editorial .media-card {
     scroll-snap-align: start;
   }
 
-  [data-interface='roselight'] .catalog-shelf:first-child .card-art-wrap {
+  [data-interface='roselight'] .catalog-shelf.is-editorial .card-art-wrap {
     aspect-ratio: 16 / 9;
   }
 
@@ -481,6 +483,11 @@
     gap: 8px;
     padding-inline: 12px;
   }
+
+  [data-interface='metroflow'] .desktop-rail.expanded { width: clamp(236px, 21vw, 294px); }
+  [data-interface='metroflow'] .desktop-titlebar { min-height: 56px; }
+  [data-interface='metroflow'] .desktop-content-surface { padding-inline: clamp(20px, 2.8vw, 40px); }
+  [data-interface='metroflow'] .reference-quick-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 @media (max-width: 820px) {
@@ -572,6 +579,8 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: clamp(18px, 4vw, 64px);
 }
+.reference-focus-feature { min-width: 0; display: contents; }
+.reference-focus-caption { display: none; }
 .reference-focus-cover {
   position: relative;
   overflow: hidden;
@@ -592,12 +601,123 @@
 .reference-focus .reference-track-label strong { font-size: clamp(16px, 2vw, 24px); }
 .reference-focus .reference-track-label span { font-size: 14px; }
 
+@media (min-width: 821px) {
+  .reference-focus[data-layout='roselight'] .reference-focus-shell { padding: 42px 10vw; }
+  .reference-focus[data-layout='roselight'] .reference-focus-header {
+    position: absolute;
+    inset: 9px 16px auto;
+    z-index: 1;
+  }
+  .reference-focus[data-layout='roselight'] .reference-focus-header > .reference-icon { background: transparent; }
+  .reference-focus[data-layout='roselight'] .reference-focus-stage.with-panel {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+    gap: clamp(28px, 8vw, 110px);
+  }
+  .reference-focus[data-layout='roselight'] .reference-focus-feature {
+    width: min(100%, calc(100dvh - 208px), 520px);
+    display: grid;
+    gap: 12px;
+  }
+  .reference-focus[data-layout='roselight'] .reference-focus-cover { width: 100%; box-shadow: none; }
+  [data-interface='roselight'] .reference-focus[data-layout='roselight'] .reference-player {
+    width: 100%;
+    min-height: 0;
+    grid-column: auto;
+    grid-row: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'track' 'timeline' 'transport' 'actions';
+    margin: 0;
+    padding: 0;
+    gap: 7px;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    color: #fff;
+  }
+  .reference-focus[data-layout='roselight'] .reference-track { justify-content: space-between; }
+  .reference-focus[data-layout='roselight'] .reference-track-label strong { font-size: 16px; }
+  .reference-focus[data-layout='roselight'] .reference-track-label span { color: #fff9; }
+  .reference-focus[data-layout='roselight'] .reference-track .reference-like { background-color: #ffffff21; }
+  .reference-focus[data-layout='roselight'] .reference-timeline {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    row-gap: 1px;
+  }
+  .reference-focus[data-layout='roselight'] .reference-timeline input { grid-row: 1; grid-column: 1 / -1; }
+  .reference-focus[data-layout='roselight'] .reference-timeline span { display: block; }
+  .reference-focus[data-layout='roselight'] .reference-timeline span:last-child { text-align: right; }
+  .reference-focus[data-layout='roselight'] .reference-player-actions { justify-content: flex-start; }
+  .reference-focus[data-layout='roselight'] .reference-volume { width: min(100%, 520px); }
+  .reference-focus[data-layout='roselight'] .reference-play { width: 48px; height: 44px; }
+  .reference-focus[data-layout='roselight'] .reference-play svg { width: 26px; height: 26px; }
+
+  .reference-focus[data-layout='metroflow'] .reference-focus-shell { justify-content: flex-end; }
+  .reference-focus[data-layout='metroflow'] .reference-focus-header { display: none; }
+  .reference-focus[data-layout='metroflow'] .reference-focus-stage {
+    flex: 0 0 auto;
+    max-width: none;
+    margin: 0;
+    display: block;
+    padding-bottom: 22px;
+  }
+  .reference-focus[data-layout='metroflow'] .reference-focus-feature {
+    display: flex;
+    width: 100%;
+    align-items: flex-end;
+    gap: 24px;
+  }
+  .reference-focus[data-layout='metroflow'] .reference-focus-cover { width: clamp(108px, 27dvh, 248px); flex: none; border-radius: 6px; }
+  .reference-focus[data-layout='metroflow'] .reference-focus-caption { display: grid; gap: 5px; padding-bottom: 6px; }
+  .reference-focus-caption strong { font-size: clamp(36px, 4vw, 58px); line-height: 1.05; letter-spacing: -.035em; }
+  .reference-focus-caption span { font-size: clamp(17px, 2vw, 24px); color: #fffd; }
+  .reference-focus[data-layout='metroflow'] .reference-focus-panel {
+    position: absolute;
+    top: 18px;
+    right: clamp(18px, 4vw, 66px);
+    bottom: 126px;
+    width: min(35vw, 420px);
+    border-radius: 9px;
+    background: #151515dc;
+    z-index: 1;
+  }
+  .reference-focus[data-layout='metroflow'] .reference-player {
+    width: 100%;
+    grid-template-columns: 1fr auto 1fr;
+    grid-template-areas: 'timeline timeline timeline' '. transport actions';
+    padding: 0;
+    border: 0;
+  }
+  .reference-focus[data-layout='metroflow'] .reference-track { display: none; }
+  .reference-focus[data-layout='metroflow'] .reference-play { width: 54px; height: 54px; }
+  .reference-focus[data-layout='metroflow'] .reference-play svg { width: 25px; height: 25px; }
+  .reference-focus[data-layout='metroflow'] .reference-timeline {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    row-gap: 1px;
+  }
+  .reference-focus[data-layout='metroflow'] .reference-timeline input { grid-row: 1; grid-column: 1 / -1; }
+  .reference-focus[data-layout='metroflow'] .reference-timeline span:last-child { text-align: right; }
+  .reference-focus .reference-player input[type='range'] { accent-color: white; }
+}
+
 @media (max-width: 820px) {
   .reference-focus-shell { padding: 9px 16px 14px; }
   .reference-focus-stage.with-panel { display: block; overflow: auto; }
   .reference-focus-stage.with-panel .reference-focus-cover { display: none; }
-  .reference-focus-stage:not(.with-panel) { contain: size; }
   .reference-focus-cover { width: min(100%, 51dvh); }
+  .reference-focus[data-layout='roselight'] .reference-focus-stage {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    overflow-y: auto;
+  }
+  .reference-focus[data-layout='roselight'] .reference-focus-cover { flex-shrink: 0; }
+  .reference-focus[data-layout='roselight'] .reference-focus-panel { order: -1; }
+  .reference-focus .reference-exit { display: none; }
   :is([data-interface='roselight'], [data-interface='metroflow']) .reference-focus .reference-player {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: 'track' 'timeline' 'transport' 'actions';

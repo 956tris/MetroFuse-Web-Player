@@ -12,12 +12,10 @@ import {
   Music2,
   PanelLeftClose,
   Puzzle,
-  Radio,
   RefreshCw,
   Search,
   Settings,
   Sliders,
-  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -32,6 +30,7 @@ import { MusicFrontendSelector } from './components/MusicFrontendSelector';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { PlayerBar } from './components/PlayerBar';
 import { ReferenceNowPlaying } from './components/ReferenceNowPlaying';
+import { ReferenceGlyph } from './components/ReferenceGlyph';
 import { PluginsView } from './components/PluginsView';
 import { ProxiedLoginModal } from './components/ProxiedLoginModal';
 import { QueuePanel } from './components/QueuePanel';
@@ -174,8 +173,8 @@ function MetroFuseDesktopShell() {
   }, [importLocalFiles, importLyricsFile, installMfpBuffer, showToast]);
 
   const railItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: 'home', label: 'Home', icon: <Home size={20} /> },
-    { id: 'library', label: 'Library', icon: <Library size={20} />, badge: tracks.length || undefined },
+    { id: 'home', label: 'Home', icon: appInterface === 'default' ? <Home size={20} /> : <ReferenceGlyph appInterface={appInterface} name="home" /> },
+    { id: 'library', label: 'Library', icon: appInterface === 'default' ? <Library size={20} /> : <ReferenceGlyph appInterface={appInterface} name="library" />, badge: tracks.length || undefined },
     { id: 'history', label: 'History', icon: <Clock size={20} /> },
     { id: 'stats', label: 'Statistics', icon: <BarChart3 size={20} /> },
     { id: 'plugins', label: 'Plugins', icon: <Puzzle size={20} />, badge: plugins.filter((p) => p.enabled).length || undefined },
@@ -183,12 +182,15 @@ function MetroFuseDesktopShell() {
   const desktopRailItems: typeof railItems = appInterface === 'roselight'
     ? [
         railItems[0],
-        { id: 'new' as const, label: 'New', icon: <Sparkles size={19} /> },
-        { id: 'radio' as const, label: 'Radio', icon: <Radio size={19} /> },
+        { id: 'new' as const, label: 'New', icon: <ReferenceGlyph appInterface="roselight" name="new" size={19} /> },
+        { id: 'radio' as const, label: 'Radio', icon: <ReferenceGlyph appInterface="roselight" name="radio" size={19} /> },
         ...railItems.slice(1),
       ]
     : railItems;
-  const searchRailItem = { id: 'search' as const, label: 'Search', icon: <Search size={20} /> };
+  const searchRailItem = {
+    id: 'search' as const, label: 'Search',
+    icon: appInterface === 'default' ? <Search size={20} /> : <ReferenceGlyph appInterface={appInterface} name="search" />,
+  };
   const mobileRailItems = appInterface === 'roselight'
     ? [...desktopRailItems.slice(0, 4), searchRailItem]
     : appInterface === 'metroflow'
@@ -245,7 +247,7 @@ function MetroFuseDesktopShell() {
         <div className="titlebar-center">
           {appInterface === 'metroflow' && (
             <button className="interface-home icon-btn" aria-label="Home" onClick={() => setActiveTab('home')}>
-              <Home size={20} />
+              <ReferenceGlyph appInterface="metroflow" name="home" />
             </button>
           )}
           <form
@@ -450,7 +452,7 @@ function MetroFuseDesktopShell() {
 
           {appInterface === 'roselight' && railExpanded && (
             <label className="reference-sidebar-search">
-              <Search size={14} aria-hidden="true" />
+              <ReferenceGlyph appInterface="roselight" name="search" size={14} />
               <input type="search" aria-label="Search music" placeholder="Search" value={globalSearchQuery}
                 onFocus={() => setActiveTab('search')} onChange={(event) => changeSearch(event.currentTarget.value)} />
             </label>
