@@ -1,6 +1,9 @@
 import Hls from 'hls.js';
 import type { EqPreset, Track } from '../types/models';
 import type { AutomixStyle, AutomixTransitionPlan } from './automixEngine';
+import { hostNeedsProxy, markHostNeedsProxy } from './corsProxy';
+
+export { hostNeedsProxy, markHostNeedsProxy };
 
 export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
 
@@ -484,7 +487,9 @@ export class MetroFuseAudioEngine {
 
   private resolveEffectiveUrl(url: string, useProxyForRemote?: boolean): string {
     const isRemoteHttp = /^https?:\/\//i.test(url);
-    return isRemoteHttp && useProxyForRemote ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
+    return isRemoteHttp && useProxyForRemote && hostNeedsProxy(url)
+      ? `/api/proxy?url=${encodeURIComponent(url)}`
+      : url;
   }
 
   private async loadDeck(
@@ -755,6 +760,19 @@ export class MetroFuseAudioEngine {
       await deck.audio.play();
       return true;
     } catch (err) {
+      // Direct-first CORS auto-fallback: only proxy if direct playback failed and host isn't excluded.
+      if (options?.useProxyForRemote && /^https?:\/\//i.test(url) && !hostNeedsProxy(url) && markHostNeedsProxy(url)) {
+        try {
+          await this.loadDeck(deck, url, options);
+          deck.audio.volume = this.snapshot.volume;
+          deck.audio.muted = this.snapshot.muted;
+          deck.audio.playbackRate = this.snapshot.playbackRate;
+          await deck.audio.play();
+          return true;
+        } catch (retryErr) {
+          err = retryErr;
+        }
+      }
       this.patch({
         loading: false,
         isPlaying: false,

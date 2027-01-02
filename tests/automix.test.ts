@@ -193,19 +193,23 @@ describe('automixEngine', () => {
   it('sends a bounded Range header and fails gracefully for non-decodable or HLS streams', async () => {
     expect(await analyzeStreamUrlForAutomix('hls-1', 'https://example.com/live.m3u8')).toBeNull();
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(new Uint8Array([0, 1, 2, 3]), {
-        status: 206,
-        headers: { 'content-type': 'audio/mpeg', 'content-length': '4' },
-      }),
-    );
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('Failed to fetch (CORS)'))
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([0, 1, 2, 3]), {
+          status: 206,
+          headers: { 'content-type': 'audio/mpeg', 'content-length': '4' },
+        }),
+      );
     const res = await analyzeStreamUrlForAutomix('stream-1', 'https://cdn.example.com/song.mp3', {
       useProxy: true,
     });
     expect(res).toBeNull();
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const [calledUrl, calledInit] = fetchSpy.mock.calls[0];
-    expect(String(calledUrl)).toContain('/api/proxy?url=');
-    expect((calledInit?.headers as Record<string, string>)?.Range).toBe('bytes=0-1572863');
+    // First attempt MUST be direct (no needless proxy quota), second falls back to /api/proxy on CORS failure
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(String(fetchSpy.mock.calls[0][0])).toBe('https://cdn.example.com/song.mp3');
+    expect(String(fetchSpy.mock.calls[1][0])).toContain('/api/proxy?url=');
+    expect((fetchSpy.mock.calls[1][1]?.headers as Record<string, string>)?.Range).toBe('bytes=0-1572863');
   });
 });

@@ -1,3 +1,4 @@
+import { hostNeedsProxy, markHostNeedsProxy } from './corsProxy';
 import type { Track } from '../types/models';
 
 export type AutomixStyle = 'smooth' | 'club' | 'quick';
@@ -480,8 +481,8 @@ export async function analyzeStreamUrlForAutomix(
   if (!url || /\.m3u8(\?|$)/i.test(url)) return null;
 
   const isRemote = /^https?:\/\//i.test(url);
-  const effectiveUrl =
-    isRemote && options?.useProxy ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
+  const useKnownProxy = isRemote && Boolean(options?.useProxy) && hostNeedsProxy(url);
+  const effectiveUrl = useKnownProxy ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
 
   const timeoutSignal =
     typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
@@ -489,12 +490,24 @@ export async function analyzeStreamUrlForAutomix(
       : undefined;
   const signal = options?.signal ?? timeoutSignal;
 
-  try {
-    const res = await fetch(effectiveUrl, {
+  const fetchSlice = (targetUrl: string) =>
+    fetch(targetUrl, {
       headers: { Range: `bytes=0-${STREAM_SLICE_BYTES - 1}` },
       mode: 'cors',
       signal,
     });
+
+  try {
+    let res: Response;
+    try {
+      res = await fetchSlice(effectiveUrl);
+    } catch (directErr) {
+      if (isRemote && options?.useProxy && !useKnownProxy && markHostNeedsProxy(url)) {
+        res = await fetchSlice(`/api/proxy?url=${encodeURIComponent(url)}`);
+      } else {
+        throw directErr;
+      }
+    }
     if (!res.ok) return null;
     const ct = res.headers.get('content-type') || '';
     if (/mpegurl|vnd\.apple\.mpegurl|json|text\/html/i.test(ct)) return null;

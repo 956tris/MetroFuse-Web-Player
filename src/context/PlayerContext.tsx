@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { audioEngine, EQ_PRESETS, type AudioEngineSnapshot } from '../lib/audioEngine';
+import { audioEngine, EQ_PRESETS, hostNeedsProxy, markHostNeedsProxy, type AudioEngineSnapshot } from '../lib/audioEngine';
 import {
   analyzeAudioBlobForAutomix,
   analyzeStreamUrlForAutomix,
@@ -841,10 +841,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           if (existing?.blob && existing.blob.size > 0) return;
           const info = resolvedStreamUrlsRef.current.get(trackId);
           if (!info || !/^https?:\/\//i.test(info.url) || /\.m3u8(\?|$)/i.test(info.url)) return;
-          const effectiveUrl = info.useProxy ? `/api/proxy?url=${encodeURIComponent(info.url)}` : info.url;
+          const isKnownProxy = info.useProxy && hostNeedsProxy(info.url);
+          const effectiveUrl = isKnownProxy ? `/api/proxy?url=${encodeURIComponent(info.url)}` : info.url;
           const timeoutSig = AbortSignal.timeout(25_000);
           const signal = AbortSignal.any ? AbortSignal.any([abortCtrl.signal, timeoutSig]) : abortCtrl.signal;
-          const res = await fetch(effectiveUrl, { mode: 'cors', signal });
+          let res: Response;
+          try {
+            res = await fetch(effectiveUrl, { mode: 'cors', signal });
+          } catch (directErr) {
+            if (info.useProxy && !isKnownProxy && markHostNeedsProxy(info.url)) {
+              res = await fetch(`/api/proxy?url=${encodeURIComponent(info.url)}`, { mode: 'cors', signal });
+            } else {
+              throw directErr;
+            }
+          }
           if (!res.ok || abortCtrl.signal.aborted) return;
           const cl = Number(res.headers.get('content-length') || 0);
           if (cl > 32 * 1024 * 1024) return;
@@ -1252,17 +1262,29 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       ) => {
         if (currentFormat.codec !== 'FLAC') return;
         if (currentFormat.sampleRateHz && currentFormat.bitDepth && currentFormat.bitrateKbps) return;
-        const effectiveUrl =
-          /^https?:\/\//i.test(url) && !bypassProxy && proxyRef.current
-            ? `/api/proxy?url=${encodeURIComponent(url)}`
-            : url;
+        const canProxy = /^https?:\/\//i.test(url) && !bypassProxy && proxyRef.current;
+        const useKnownProxy = canProxy && hostNeedsProxy(url);
+        const effectiveUrl = useKnownProxy ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
         void (async () => {
           try {
-            const res = await fetch(effectiveUrl, {
-              headers: { Range: 'bytes=0-63' },
-              mode: 'cors',
-              signal: AbortSignal.timeout(6000),
-            });
+            let res: Response;
+            try {
+              res = await fetch(effectiveUrl, {
+                headers: { Range: 'bytes=0-63' },
+                mode: 'cors',
+                signal: AbortSignal.timeout(6000),
+              });
+            } catch (directErr) {
+              if (canProxy && !useKnownProxy && markHostNeedsProxy(url)) {
+                res = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, {
+                  headers: { Range: 'bytes=0-63' },
+                  mode: 'cors',
+                  signal: AbortSignal.timeout(6000),
+                });
+              } else {
+                throw directErr;
+              }
+            }
             if (!res.ok || myGen !== playbackGenRef.current) return;
             const buf = new Uint8Array(await res.arrayBuffer());
             if (buf.byteLength < 26) return;
