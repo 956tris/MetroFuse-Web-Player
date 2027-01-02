@@ -27,6 +27,22 @@
 
 [data-interface='roselight'] .shelf-grid__list-item { min-width: 0; scroll-snap-align: start; }
 
+[data-interface='roselight'] .editorial-card.svelte-wpuam2 {
+  display: flex;
+  flex-direction: column;
+}
+[data-interface='roselight'] .editorial-card__description.svelte-wpuam2 {
+  order: -1;
+  margin-bottom: 12px;
+}
+[data-interface='roselight'] .editorial-card__title.svelte-wpuam2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 22px;
+}
+[data-interface='roselight'] .editorial-card__artwork.svelte-wpuam2 { position: relative; }
+
 /* Component shelf and horizontal card rail from the public Spotify Home. */
 [data-interface='metroflow'] [data-testid='component-shelf'] { min-width: 0; }
 [data-interface='metroflow'] .W7ETd1fZHm0MV0Jqtjeu {

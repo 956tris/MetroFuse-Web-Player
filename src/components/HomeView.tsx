@@ -253,13 +253,14 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
                     return (
                       <div
                         key={i}
-                        className="media-card"
+                        className={isEditorial ? 'media-card editorial-card svelte-wpuam2' : 'media-card'}
                         role="button"
                         tabIndex={0}
                         onClick={() => void handleShelfItemClick(item, shelf.items)}
                         onKeyDown={(e) => e.key === 'Enter' && void handleShelfItemClick(item, shelf.items)}
                       >
-                        <div className="card-art-wrap" style={isArtist ? { borderRadius: '50%' } : undefined}>
+                        <div className={isEditorial ? 'card-art-wrap editorial-card__artwork svelte-wpuam2' : 'card-art-wrap'}
+                          style={isArtist ? { borderRadius: '50%' } : undefined}>
                           {art ? <img src={art} alt={title} /> : <Music2 size={36} opacity={0.4} />}
                           <button
                             className="card-play-fab"
@@ -272,11 +273,11 @@ export function HomeView({ page = 'home', appInterface = 'default' }: {
                             <Play size={17} fill="currentColor" />
                           </button>
                         </div>
-                        <div className="card-title" style={isArtist ? { textAlign: 'center' } : undefined}>
-                          {title}
-                        </div>
-                        <div className="card-meta" style={isArtist ? { textAlign: 'center' } : undefined}>
-                          {subtitle}
+                        <div className={isEditorial ? 'editorial-card__description svelte-wpuam2' : undefined}
+                          style={isArtist ? { textAlign: 'center' } : undefined}>
+                          {isEditorial ? <h3 className="editorial-card__title svelte-wpuam2">{title}</h3>
+                            : <div className="card-title">{title}</div>}
+                          <div className="card-meta">{subtitle}</div>
                         </div>
                       </div>
                     );
