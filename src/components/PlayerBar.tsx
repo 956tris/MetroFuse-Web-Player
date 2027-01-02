@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { ChevronUp, Heart, Music2, Radio, Share2, ThumbsDown, Tv } from 'lucide-react';
+import { ChevronUp, Download, Heart, Music2, Radio, Share2, ThumbsDown, Tv } from 'lucide-react';
 import { usePlayer, type DrawerTab } from '../context/PlayerContext';
 import type { AppInterface } from '../lib/appInterface';
 import { formatDuration } from '../lib/formatters';
@@ -47,6 +47,7 @@ function MetroFusePlayerBar() {
     canVoteTrack,
     canStartRadio,
     startRadio,
+    downloadTrack,
     hasVideoService,
     videoMode,
     setVideoMode,
@@ -138,6 +139,14 @@ function MetroFusePlayerBar() {
                 <Radio size={15} />
               </button>
             )}
+            <button
+              type="button"
+              className="m3-seg-btn middle"
+              title="Download track"
+              onClick={() => void downloadTrack(currentTrack)}
+            >
+              <Download size={15} />
+            </button>
             <button
               type="button"
               className={`m3-seg-btn ${hasVideoService || canStartRadio(currentTrack) ? 'middle' : 'leading'}`}

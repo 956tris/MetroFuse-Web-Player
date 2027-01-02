@@ -123,6 +123,7 @@ interface PlayerContextValue {
   setProxyRemoteAudio: (v: boolean) => void;
   playTrack: (track: Track, newQueue?: Track[]) => Promise<void>;
   playQueue: (tracks: Track[], startIndex?: number) => Promise<void>;
+  downloadTrack: (track: Track) => Promise<void>;
   addToQueue: (tracks: Track[]) => void;
   removeFromQueue: (index: number) => void;
   clearQueue: () => void;
@@ -2087,6 +2088,67 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [loginPluginId, nowPlayingOpen, settingsOpen, togglePlay]);
 
+  const downloadTrack = useCallback(
+    async (track: Track) => {
+      try {
+        showToast(`Preparing download: ${track.title}...`);
+        const resolved = await pluginRuntime.resolveAudioStream(track, 'HIGH');
+        const stream = resolved.stream;
+        if (!stream?.locator) {
+          showToast(resolved.error?.message || 'Could not resolve a downloadable stream.');
+          return;
+        }
+        const url = stream.locator;
+        const isHls = stream.transport === 'HLS' || /\.m3u8(\?|$)/i.test(url);
+        if (isHls) {
+          showToast('HLS streams cannot be downloaded directly yet.');
+          return;
+        }
+        const bypassProxy = shouldBypassProxy(url, stream.attributes);
+        const canProxy = /^https?:\/\//i.test(url) && !bypassProxy && proxyRef.current;
+        const useKnownProxy = canProxy && hostNeedsProxy(url);
+        const effectiveUrl = useKnownProxy ? buildProxyUrl(url) : url;
+
+        let res: Response;
+        try {
+          res = await fetch(effectiveUrl, { mode: 'cors' });
+        } catch (err) {
+          if (canProxy && !useKnownProxy && markHostNeedsProxy(url)) {
+            res = await fetch(buildProxyUrl(url), { mode: 'cors' });
+          } else {
+            throw err;
+          }
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const rawFmt = (stream.codec || stream.mimeType || url).toLowerCase();
+        const ext = rawFmt.includes('flac')
+          ? 'flac'
+          : rawFmt.includes('opus') || rawFmt.includes('webm')
+            ? 'opus'
+            : rawFmt.includes('mp3') || rawFmt.includes('mpeg')
+              ? 'mp3'
+              : 'm4a';
+        const safeName = `${track.artist || 'Unknown'} - ${track.title || 'Track'}`
+          .replace(/[<>:"/\\|?*]+/g, '_')
+          .trim()
+          .slice(0, 120);
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = `${safeName}.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+        showToast(`Downloaded ${safeName}.${ext}`);
+      } catch (err) {
+        showToast(`Download failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast],
+  );
+
   const value: PlayerContextValue = {
     activeTab,
     setActiveTab,
@@ -2133,6 +2195,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setProxyRemoteAudio,
     playTrack,
     playQueue,
+    downloadTrack,
     addToQueue,
     removeFromQueue,
     clearQueue,
