@@ -369,7 +369,7 @@ export class MetroFuseAudioEngine {
       if (this.swapping || this.crossfading || this.recoveringStream) return;
       if (this.active.audio.paused) return;
       this.handleNetworkFailure();
-    }, 4500);
+    }, 2200);
   }
 
   private withWorkerRetryParam(rawUrl: string): string {
@@ -395,7 +395,7 @@ export class MetroFuseAudioEngine {
       this.netRetryTimer = window.setTimeout(() => {
         this.netRetryTimer = null;
         void this.retryActiveDeckFromLastPosition(true);
-      }, 800);
+      }, 150);
       return;
     }
     if (isRemoteHttp && this.netRetryCount < 2 && this.onStreamRecoverCallback) {
