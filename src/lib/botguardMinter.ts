@@ -2,6 +2,7 @@ import { BotGuardClient, getChallenge } from 'bgutils-js/botguard';
 import { createColdStartToken, WebPoMinter } from 'bgutils-js/webpo';
 import { buildURL, getHeaders } from 'bgutils-js/utils';
 import type { WebPoSignalOutput } from 'bgutils-js/shared-types';
+import { getProxyEndpoint } from './corsProxy';
 
 export interface BotGuardAttestationRequest {
   requestKey: string;
@@ -41,7 +42,7 @@ const proxiedFetch: typeof fetch = async (input, init) => {
   }
   const body = typeof init?.body === 'string' ? init.body : undefined;
 
-  const res = await fetch('/api/proxy', {
+  const res = await fetch(getProxyEndpoint(), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ url, method, headers, body, maxBytes: 2 * 1024 * 1024, timeoutMs: 15000 }),

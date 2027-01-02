@@ -4,6 +4,16 @@ Offline-first, modular web player for **MetroFuse** JavaScript (.mfp) plugins â€
 
 **Live:** https://metrofuse-player.pages.dev
 
+## One-Click Self-Host (Cloudflare Workers)
+
+Deploy your own free-tier proxy Worker (100,000 requests/day) in one click to avoid sharing the public proxy quota:
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/956tris/MetroFuse-Web-Player)
+
+After deploying:
+1. You can use your deployed Worker URL directly as a standalone self-hosted MetroFuse Web Player, **or**
+2. Copy your Worker URL (e.g. `https://metrofuse-web-player.yourname.workers.dev`) into **Settings â†’ Player & Audio â†’ Self-Host / Custom Proxy Worker** on https://metrofuse-player.pages.dev.
+
 ## Features
 - **Modular plugin runtime:** Install and run MetroFuse .mfp universal JS plugins directly in the browser with customizable audio source priority ordering and sequential fast-start + seamless upgrade.
 - **Fullscreen Now Playing:** Ambient motion-blurred backdrop, Spotify Canvas support, synced word-by-word lyrics (@uimaxbai/am-lyrics), high-resolution artwork upgrade, and exact codec/source inspection badges.
@@ -12,26 +22,26 @@ Offline-first, modular web player for **MetroFuse** JavaScript (.mfp) plugins â€
 - **Turnstile verification page (public/flac-verify.html):** Hosted at /flac-verify for Cloudflare Turnstile verification used by both Web and Desktop/Android FLAC extension clients.
 
 ## Local Development
-`ash
+```bash
 npm install
 npm run dev
-`
+```
 
 ## Build & Test
-`ash
+```bash
 npm test
 npm run build
-`
+```
 
 ## Deployment (Cloudflare)
 - **Worker:**
-  `ash
+  ```bash
   npx wrangler deploy
-  `
+  ```
 - **Pages (include --cwd pages so Pages Functions are bundled):**
-  `ash
+  ```bash
   npx wrangler pages deploy ../dist --cwd pages --project-name metrofuse-player --branch main
-  `
+  ```
 
 ## License
 Licensed under the [GNU General Public License v3.0](LICENSE).

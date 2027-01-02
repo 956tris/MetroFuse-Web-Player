@@ -1,4 +1,4 @@
-import { hostNeedsProxy, markHostNeedsProxy } from './corsProxy';
+import { buildProxyUrl, hostNeedsProxy, markHostNeedsProxy } from './corsProxy';
 import type { Track } from '../types/models';
 
 export type AutomixStyle = 'smooth' | 'club' | 'quick';
@@ -482,7 +482,7 @@ export async function analyzeStreamUrlForAutomix(
 
   const isRemote = /^https?:\/\//i.test(url);
   const useKnownProxy = isRemote && Boolean(options?.useProxy) && hostNeedsProxy(url);
-  const effectiveUrl = useKnownProxy ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
+  const effectiveUrl = useKnownProxy ? buildProxyUrl(url) : url;
 
   const timeoutSignal =
     typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
@@ -503,7 +503,7 @@ export async function analyzeStreamUrlForAutomix(
       res = await fetchSlice(effectiveUrl);
     } catch (directErr) {
       if (isRemote && options?.useProxy && !useKnownProxy && markHostNeedsProxy(url)) {
-        res = await fetchSlice(`/api/proxy?url=${encodeURIComponent(url)}`);
+        res = await fetchSlice(buildProxyUrl(url));
       } else {
         throw directErr;
       }

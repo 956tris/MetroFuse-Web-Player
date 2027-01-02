@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { audioEngine, EQ_PRESETS, hostNeedsProxy, markHostNeedsProxy, type AudioEngineSnapshot } from '../lib/audioEngine';
+import { buildProxyUrl } from '../lib/corsProxy';
 import {
   analyzeAudioBlobForAutomix,
   analyzeStreamUrlForAutomix,
@@ -842,7 +843,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           const info = resolvedStreamUrlsRef.current.get(trackId);
           if (!info || !/^https?:\/\//i.test(info.url) || /\.m3u8(\?|$)/i.test(info.url)) return;
           const isKnownProxy = info.useProxy && hostNeedsProxy(info.url);
-          const effectiveUrl = isKnownProxy ? `/api/proxy?url=${encodeURIComponent(info.url)}` : info.url;
+          const effectiveUrl = isKnownProxy ? buildProxyUrl(info.url) : info.url;
           const timeoutSig = AbortSignal.timeout(25_000);
           const signal = AbortSignal.any ? AbortSignal.any([abortCtrl.signal, timeoutSig]) : abortCtrl.signal;
           let res: Response;
@@ -850,7 +851,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
             res = await fetch(effectiveUrl, { mode: 'cors', signal });
           } catch (directErr) {
             if (info.useProxy && !isKnownProxy && markHostNeedsProxy(info.url)) {
-              res = await fetch(`/api/proxy?url=${encodeURIComponent(info.url)}`, { mode: 'cors', signal });
+              res = await fetch(buildProxyUrl(info.url), { mode: 'cors', signal });
             } else {
               throw directErr;
             }
@@ -1264,7 +1265,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         if (currentFormat.sampleRateHz && currentFormat.bitDepth && currentFormat.bitrateKbps) return;
         const canProxy = /^https?:\/\//i.test(url) && !bypassProxy && proxyRef.current;
         const useKnownProxy = canProxy && hostNeedsProxy(url);
-        const effectiveUrl = useKnownProxy ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
+        const effectiveUrl = useKnownProxy ? buildProxyUrl(url) : url;
         void (async () => {
           try {
             let res: Response;
@@ -1276,7 +1277,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
               });
             } catch (directErr) {
               if (canProxy && !useKnownProxy && markHostNeedsProxy(url)) {
-                res = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, {
+                res = await fetch(buildProxyUrl(url), {
                   headers: { Range: 'bytes=0-63' },
                   mode: 'cors',
                   signal: AbortSignal.timeout(6000),

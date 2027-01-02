@@ -1,4 +1,5 @@
 import type { Track } from '../types/models';
+import { getProxyEndpoint } from './corsProxy';
 
 interface AppleCatalogEntry {
   artistId?: number;
@@ -108,7 +109,7 @@ export function readAppleCover(html: string): string | null {
 }
 
 async function readAlbumMotion(url: string): Promise<string | null> {
-  const response = await fetch('/api/proxy', {
+  const response = await fetch(getProxyEndpoint(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url, followRedirects: true, maxBytes: 4 * 1024 * 1024 }),

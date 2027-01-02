@@ -18,6 +18,7 @@ import type { AudioQualityPreset, ThemeMode } from '../types/models';
 import { AudioPriorityLadder } from './AudioPriorityLadder';
 import { EqualizerPanel } from './EqualizerPanel';
 import type { AppInterface } from '../lib/appInterface';
+import { getCustomProxyBaseUrl, setCustomProxyBaseUrl } from '../lib/corsProxy';
 
 type SettingsSection = 'appearance' | 'player' | 'discord' | 'local' | 'shortcuts' | 'about';
 
@@ -231,6 +232,8 @@ export function SettingsOverlay({ appInterface, onInterfaceChange }: {
                 </button>
               </div>
 
+              <CustomProxyCard />
+
               <AudioPriorityLadder compact />
 
               <EqualizerPanel />
@@ -352,6 +355,104 @@ export function SettingsOverlay({ appInterface, onInterfaceChange }: {
             </>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function CustomProxyCard() {
+  const [value, setValue] = useState(() => getCustomProxyBaseUrl());
+  const [savedUrl, setSavedUrl] = useState(() => getCustomProxyBaseUrl());
+  const [status, setStatus] = useState<string>('');
+  const [testing, setTesting] = useState(false);
+
+  const handleSave = () => {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setCustomProxyBaseUrl('');
+      setSavedUrl('');
+      setValue('');
+      setStatus('Using default built-in /api/proxy.');
+      return;
+    }
+    const normalized = setCustomProxyBaseUrl(trimmed);
+    if (!normalized) {
+      setStatus('Enter a valid https:// URL (or http://localhost).');
+      return;
+    }
+    setValue(normalized);
+    setSavedUrl(normalized);
+    setStatus(`Saved custom proxy: ${normalized}/api/proxy`);
+  };
+
+  const handleReset = () => {
+    setCustomProxyBaseUrl('');
+    setSavedUrl('');
+    setValue('');
+    setStatus('Reset to default built-in /api/proxy.');
+  };
+
+  const handleTest = async () => {
+    const base = setCustomProxyBaseUrl(value.trim());
+    const endpoint = base ? `${base}/api/proxy` : '/api/proxy';
+    setTesting(true);
+    setStatus(`Testing ${endpoint}...`);
+    try {
+      const res = await fetch(endpoint, { method: 'OPTIONS' });
+      setStatus(res.ok ? `OK (${res.status}) — ${endpoint}` : `HTTP ${res.status} from ${endpoint}`);
+    } catch (err) {
+      setStatus(`Failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <div>
+          <div style={{ fontWeight: 600 }}>Self-Host / Custom Proxy Worker</div>
+          <div style={{ fontSize: '0.8rem', color: 'var(--md-on-surface-variant)' }}>
+            Point MetroFuse Web at your own Cloudflare Worker to avoid sharing the public proxy quota.
+          </div>
+        </div>
+        <a
+          href="https://deploy.workers.cloudflare.com/?url=https://github.com/956tris/MetroFuse-Web-Player"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="btn btn-tonal"
+          style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
+        >
+          Deploy to Cloudflare
+        </a>
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <input
+          type="url"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="https://metrofuse-web-player.yourname.workers.dev"
+          aria-label="Custom proxy Worker URL"
+          style={{
+            flex: '1 1 260px',
+            padding: '8px 12px',
+            borderRadius: 10,
+            border: '1px solid var(--md-outline-variant)',
+            background: 'var(--md-surface-container-low)',
+            color: 'var(--md-on-surface)',
+            fontSize: '0.85rem',
+          }}
+        />
+        <button className="btn btn-filled" onClick={handleSave}>Save</button>
+        <button className="btn btn-tonal" onClick={() => void handleTest()} disabled={testing}>
+          {testing ? 'Testing...' : 'Test'}
+        </button>
+        <button className="btn btn-text" onClick={handleReset} disabled={!savedUrl && !value}>Reset</button>
+      </div>
+
+      <div style={{ fontSize: '0.78rem', color: 'var(--md-on-surface-variant)' }}>
+        {status || (savedUrl ? `Active proxy: ${savedUrl}/api/proxy` : 'Active proxy: built-in /api/proxy')}
       </div>
     </div>
   );

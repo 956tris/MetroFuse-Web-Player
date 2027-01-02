@@ -1,4 +1,5 @@
 import { appleArtworkUrl } from './appleArtwork';
+import { getProxyEndpoint } from './corsProxy';
 
 const MAX_INPUT = 6 * 1024 * 1024;
 const CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm';
@@ -114,7 +115,7 @@ export function getTmpfilesDownload(page: URL, html: string): string {
 
 async function resolveTmpfilesDownload(page: URL, signal: AbortSignal) {
   // The share page publishes the current signed download URL for its inline GIF preview.
-  const response = await fetch('/api/proxy', {
+  const response = await fetch(getProxyEndpoint(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url: page.href, followRedirects: true, maxBytes: 64 * 1024 }),

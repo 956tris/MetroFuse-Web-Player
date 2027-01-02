@@ -1,7 +1,7 @@
 import Hls from 'hls.js';
 import type { EqPreset, Track } from '../types/models';
 import type { AutomixStyle, AutomixTransitionPlan } from './automixEngine';
-import { hostNeedsProxy, markHostNeedsProxy } from './corsProxy';
+import { buildProxyUrl, hostNeedsProxy, markHostNeedsProxy } from './corsProxy';
 
 export { hostNeedsProxy, markHostNeedsProxy };
 
@@ -488,7 +488,7 @@ export class MetroFuseAudioEngine {
   private resolveEffectiveUrl(url: string, useProxyForRemote?: boolean): string {
     const isRemoteHttp = /^https?:\/\//i.test(url);
     return isRemoteHttp && useProxyForRemote && hostNeedsProxy(url)
-      ? `/api/proxy?url=${encodeURIComponent(url)}`
+      ? buildProxyUrl(url)
       : url;
   }
 

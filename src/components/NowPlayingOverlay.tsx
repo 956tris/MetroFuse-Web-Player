@@ -1,5 +1,6 @@
 import Hls from 'hls.js';
 import { AnimatedAlbumCover } from './AnimatedAlbumCover';
+import { buildProxyUrl } from '../lib/corsProxy';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
@@ -399,7 +400,7 @@ export function NowPlayingOverlay() {
           // Fall back to proxy only if image host lacks CORS
         }
         if (!blob && /^https?:\/\//i.test(artUrl)) {
-          const proxied = await fetch(`/api/proxy?url=${encodeURIComponent(artUrl)}`, {
+          const proxied = await fetch(buildProxyUrl(artUrl), {
             signal: abortCtrl.signal,
           });
           if (proxied.ok) blob = await proxied.blob();

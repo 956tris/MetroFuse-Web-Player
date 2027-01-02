@@ -1,4 +1,5 @@
 import type { MarketplacePlugin, MarketplaceRegistry } from '../types/models';
+import { buildProxyUrl, getProxyEndpoint } from './corsProxy';
 
 export const DEFAULT_MARKETPLACE_CHANNELS = [
   {
@@ -30,7 +31,7 @@ export async function fetchMarketplaceRegistry(url: string): Promise<Marketplace
     // Fall through to proxy
   }
 
-  const proxyRes = await fetch('/api/proxy', {
+  const proxyRes = await fetch(getProxyEndpoint(), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ url, method: 'GET', timeoutMs: 12000 }),
@@ -55,7 +56,7 @@ export async function downloadMarketplaceMfp(plugin: MarketplacePlugin): Promise
     throw new Error(`${plugin.name} only publishes native Android/Desktop packages (.apk/.jar) and has no universal .mfp build.`);
   }
   // GitHub release downloads redirect to AWS S3 without CORS headers, so use /api/proxy?url=...
-  const res = await fetch(`/api/proxy?url=${encodeURIComponent(universal.url)}`);
+  const res = await fetch(buildProxyUrl(universal.url));
   if (!res.ok) {
     throw new Error(`Failed to download ${universal.fileName || plugin.name} (${res.status})`);
   }

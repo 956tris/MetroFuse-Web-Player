@@ -1,5 +1,6 @@
 import { unzipSync, strFromU8 } from 'fflate';
 import { mintBotGuardAttestation, type BotGuardAttestationRequest } from './botguardMinter';
+import { getProxyEndpoint } from './corsProxy';
 import { storageDb } from './storageDb';
 import type {
   AudioQualityPreset,
@@ -1379,7 +1380,7 @@ export class MetroFusePluginRuntime {
         }
 
         const reqPromise = (async () => {
-          const res = await fetch('/api/proxy', {
+          const res = await fetch(getProxyEndpoint(), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
@@ -1424,7 +1425,7 @@ export class MetroFusePluginRuntime {
         url: string,
         options?: { headers?: Record<string, string>; maxBytes?: number; timeoutMs?: number },
       ): Promise<string> => {
-        const res = await fetch('/api/proxy', {
+        const res = await fetch(getProxyEndpoint(), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
@@ -1449,7 +1450,7 @@ export class MetroFusePluginRuntime {
         url: string,
         options?: { headers?: Record<string, string>; maxBytes?: number; timeoutMs?: number },
       ): Promise<unknown> => {
-        const res = await fetch('/api/proxy', {
+        const res = await fetch(getProxyEndpoint(), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({

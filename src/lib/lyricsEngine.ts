@@ -1,4 +1,5 @@
 import type { LyricsDocument, LyricsLine, LyricsWord, Track } from '../types/models';
+import { getProxyEndpoint } from './corsProxy';
 
 const SECTION_HEADER = /^\[([a-zA-Z_]+)\]$/;
 const SECTION_NAMES = new Set([
@@ -683,7 +684,7 @@ async function proxyHttpGet(
         // Fall through to Worker proxy if CORS blocks direct fetch
       }
     }
-    const res = await fetch('/api/proxy', {
+    const res = await fetch(getProxyEndpoint(), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({

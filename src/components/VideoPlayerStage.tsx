@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
+import { buildProxyUrl } from '../lib/corsProxy';
 import {
   Activity,
   Gauge,
@@ -142,7 +143,7 @@ export function VideoPlayerStage({
 
   const effectiveUrl = video?.url
     ? proxyRemote && /^https?:\/\//i.test(video.url)
-      ? `/api/proxy?url=${encodeURIComponent(video.url)}`
+      ? buildProxyUrl(video.url)
       : video.url
     : null;
 
