@@ -382,6 +382,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   );
   const [activeTransitionPlan, setActiveTransitionPlan] = useState<AutomixTransitionPlan | null>(null);
   const analyzingTrackIdsRef = useRef<Set<string>>(new Set());
+  const preloadedNextFormatRef = useRef<{ trackId: string; format?: AudioFormatInfo } | null>(null);
   const [eqPresetId, setEqPresetId] = useState<string>(initialPrefs.eqPresetId ?? 'flat');
   const [eqGains, setEqGains] = useState<number[]>(initialPrefs.eqGains ?? EQ_PRESETS[0].gains.slice());
 
@@ -776,6 +777,120 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     setQueue(sorted);
     showToast('Queue sorted harmonically by Camelot key & BPM');
   }, [trackMixAnalyses, showToast]);
+
+  // Background standby-deck preload: resolves the NEXT track directly with the preferred/FLAC source
+  // and caches its AudioFormatInfo so Automix/crossfade/gapless transitions transfer source & badge cleanly.
+  useEffect(() => {
+    if (!currentTrack || !engineState.isPlaying) return;
+    const nextItem = queue[queueIndex + 1] ?? null;
+    if (!nextItem) {
+      preloadedNextFormatRef.current = null;
+      audioEngine.clearPreload();
+      return;
+    }
+    if (preloadedNextFormatRef.current?.trackId === nextItem.id) return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        // 1. Local library blob
+        const localBlob = await storageDb.getAudioBlob(nextItem.id).catch(() => undefined);
+        if (cancelled) return;
+        if (localBlob && localBlob.size > 0) {
+          const blobUrl = URL.createObjectURL(localBlob);
+          const ok = await audioEngine.preloadNext(nextItem.id, blobUrl, {
+            isBlobUrl: true,
+            useProxyForRemote: false,
+          });
+          if (ok && !cancelled) {
+            preloadedNextFormatRef.current = { trackId: nextItem.id, format: nextItem.format };
+          } else {
+            URL.revokeObjectURL(blobUrl);
+          }
+          return;
+        }
+
+        // 2. Cached stream blob (0 Worker requests)
+        const cached = await storageDb.getCachedAudio(nextItem.id).catch(() => undefined);
+        if (cancelled) return;
+        if (cached?.blob && cached.blob.size > 0) {
+          const blobUrl = URL.createObjectURL(cached.blob);
+          const ok = await audioEngine.preloadNext(nextItem.id, blobUrl, {
+            isBlobUrl: true,
+            useProxyForRemote: false,
+          });
+          if (ok && !cancelled) {
+            preloadedNextFormatRef.current = { trackId: nextItem.id, format: nextItem.format };
+          } else {
+            URL.revokeObjectURL(blobUrl);
+          }
+          return;
+        }
+
+        // 3. Direct streamUrl
+        if (nextItem.streamUrl) {
+          const ok = await audioEngine.preloadNext(nextItem.id, nextItem.streamUrl, {
+            isHls: nextItem.transport === 'HLS',
+            useProxyForRemote: proxyRef.current,
+          });
+          if (ok && !cancelled) {
+            preloadedNextFormatRef.current = { trackId: nextItem.id, format: nextItem.format };
+          }
+          return;
+        }
+
+        // 4. Resolve preferred/lossless source directly in background for the upcoming track
+        const resolved = await pluginRuntime.resolveAudioStream(nextItem, qualityRef.current);
+        if (cancelled || !resolved.stream?.locator) return;
+        const stream = resolved.stream;
+        const exactCodec = detectExactCodec(stream.codec, stream.mimeType, stream.locator);
+        const durationSec =
+          (stream.durationSeconds && stream.durationSeconds > 0 ? stream.durationSeconds : 0) ||
+          (nextItem.durationMs && nextItem.durationMs > 0 ? nextItem.durationMs / 1000 : 0);
+        const computedBitrateKbps =
+          stream.contentLength && stream.contentLength > 0 && durationSec > 0
+            ? Math.round((stream.contentLength * 8) / durationSec / 1000)
+            : undefined;
+        const bitrateKbps = stream.bitrate
+          ? stream.bitrate > 10_000
+            ? Math.round(stream.bitrate / 1000)
+            : Math.round(stream.bitrate)
+          : computedBitrateKbps;
+        const bitDepthVal =
+          stream.bitDepth ?? (stream.attributes?.bitDepth ? Number(stream.attributes.bitDepth) || undefined : undefined);
+        const sourcePluginName = resolved.pluginId
+          ? pluginRuntime.getInstalled().find((p) => p.id === resolved.pluginId)?.manifest.name || resolved.pluginId
+          : undefined;
+        const baseFmt = {
+          container: stream.mimeType?.split('/')[1]?.split(';')[0]?.toUpperCase() || exactCodec,
+          codec: exactCodec,
+          sampleRateHz: stream.sampleRate || undefined,
+          bitDepth: bitDepthVal,
+          bitrateKbps,
+          lossless: /^(FLAC|ALAC|PCM)$/i.test(exactCodec) || stream.attributes?.lossless === 'true',
+          hiRes: Boolean((stream.sampleRate && stream.sampleRate > 48000) || (bitDepthVal && bitDepthVal > 16)),
+          fileSizeBytes: stream.contentLength || undefined,
+          sourceLabel: sourcePluginName,
+          sourcePluginId: resolved.pluginId,
+        };
+        const format: AudioFormatInfo = { ...baseFmt, badgeLabel: formatBadgeLabel(baseFmt) };
+        const bypassProxy = stream.attributes?.proxyBypass === 'true' || /^blob:|^data:/i.test(stream.locator);
+        const ok = await audioEngine.preloadNext(nextItem.id, stream.locator, {
+          isHls: stream.transport === 'HLS',
+          useProxyForRemote: !bypassProxy && proxyRef.current,
+        });
+        if (ok && !cancelled) {
+          preloadedNextFormatRef.current = { trackId: nextItem.id, format };
+        }
+      } catch {
+        // Non-fatal: normal playTrack fallback will resolve when advancing
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.id, engineState.isPlaying, queue, queueIndex]);
 
   const loadHomeForSelection = useCallback(async (selection: string, continuation: string | null = null) => {
     if (selection === 'offline') {
@@ -1691,9 +1806,18 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       const nextIdx = idx + 1;
       if (nextIdx >= q.length) return false;
       const nextItem = q[nextIdx];
+      const preloadedMeta = preloadedNextFormatRef.current;
+      preloadedNextFormatRef.current = null;
+      const promotedItem =
+        preloadedMeta?.trackId === nextItem.id && preloadedMeta.format
+          ? { ...nextItem, format: preloadedMeta.format }
+          : nextItem;
+      if (promotedItem !== nextItem) {
+        setQueue((prev) => prev.map((t, i) => (i === nextIdx && t.id === nextItem.id ? promotedItem : t)));
+      }
       setQueueIndex(nextIdx);
-      setHistory((prev) => [{ track: nextItem, playedAt: Date.now() }, ...prev].slice(0, 150));
-      void loadLyricsForTrack(nextItem, false);
+      setHistory((prev) => [{ track: promotedItem, playedAt: Date.now() }, ...prev].slice(0, 150));
+      void loadLyricsForTrack(promotedItem, false);
       return true;
     });
 
