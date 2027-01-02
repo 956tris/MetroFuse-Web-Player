@@ -61,6 +61,18 @@ export class MetroFuseAudioEngine {
   private swapping = false;
   private swapGeneration = 0;
 
+  private lastHiddenPatchMs = 0;
+  private lastKnownTimeSec = 0;
+  private netRetryCount = 0;
+  private netRetryTimer: number | null = null;
+  private stoppedByNetworkError = false;
+  private activeLoadUrl: string | null = null;
+  private activeLoadOptions: {
+    isHls?: boolean;
+    isBlobUrl?: boolean;
+    useProxyForRemote?: boolean;
+  } | null = null;
+
   private listeners = new Set<Listener>();
   private onEndedCallback: (() => void) | null = null;
   private onCrossfadeAdvanceCallback: (() => boolean) | null = null;
@@ -81,6 +93,15 @@ export class MetroFuseAudioEngine {
     this.decks = [this.createDeck('A', 0), this.createDeck('B', 1)];
     this.decks[0].audio.volume = this.snapshot.volume;
     this.decks[1].audio.volume = this.snapshot.volume;
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => {
+        if (this.stoppedByNetworkError && this.activeLoadUrl && !this.swapping && !this.crossfading) {
+          this.netRetryCount = 0;
+          void this.retryActiveDeckFromLastPosition();
+        }
+      });
+    }
   }
 
   private createDeck(id: 'A' | 'B', index: 0 | 1): Deck {
@@ -106,6 +127,13 @@ export class MetroFuseAudioEngine {
       if (!isActive() || this.swapping) return;
       this.patch({ isPlaying: true, loading: false, error: null });
     });
+    audio.addEventListener('playing', () => {
+      if (!isActive() || this.swapping) return;
+      this.netRetryCount = 0;
+      this.stoppedByNetworkError = false;
+      this.clearNetRetryTimer();
+      this.patch({ isPlaying: true, loading: false, error: null });
+    });
     audio.addEventListener('pause', () => {
       if (!isActive() || this.swapping) return;
       this.patch({ isPlaying: false });
@@ -116,13 +144,28 @@ export class MetroFuseAudioEngine {
     });
     audio.addEventListener('canplay', () => {
       if (!isActive() || this.swapping) return;
+      this.netRetryCount = 0;
+      this.stoppedByNetworkError = false;
       this.patch({ loading: false });
     });
     audio.addEventListener('timeupdate', () => {
       if (!isActive() || this.swapping) return;
-      const curMs = Math.round((audio.currentTime || 0) * 1000);
+      const curSec = audio.currentTime || 0;
+      if (curSec > 0) {
+        this.lastKnownTimeSec = curSec;
+      }
+      const curMs = Math.round(curSec * 1000);
       const durMs = Number.isFinite(audio.duration) ? Math.round(audio.duration * 1000) : this.snapshot.durationMs;
-      this.patch({ currentTimeMs: curMs, durationMs: durMs });
+
+      if (typeof document !== 'undefined' && document.hidden) {
+        const now = Date.now();
+        if (now - this.lastHiddenPatchMs >= 1000) {
+          this.lastHiddenPatchMs = now;
+          this.patch({ currentTimeMs: curMs, durationMs: durMs });
+        }
+      } else {
+        this.patch({ currentTimeMs: curMs, durationMs: durMs });
+      }
 
       // Trigger automatic automix or fixed crossfade transition when approaching cue with a preloaded standby deck
       if (!this.crossfading && this.standby.preloadedKey) {
@@ -155,7 +198,24 @@ export class MetroFuseAudioEngine {
       this.onEndedCallback?.();
     });
     audio.addEventListener('error', () => {
-      if (!isActive() || this.swapping) return;
+      if (!isActive() || this.swapping || this.crossfading) return;
+      const rawUrl = this.activeLoadUrl;
+      const isRemoteHttp = Boolean(rawUrl && /^https?:\/\//i.test(rawUrl) && !this.activeLoadOptions?.isBlobUrl);
+      if (isRemoteHttp && this.netRetryCount < 2) {
+        this.netRetryCount += 1;
+        this.stoppedByNetworkError = true;
+        const delayMs = this.netRetryCount === 1 ? 1500 : 4000;
+        this.clearNetRetryTimer();
+        this.patch({ loading: true, error: null });
+        this.netRetryTimer = window.setTimeout(() => {
+          this.netRetryTimer = null;
+          void this.retryActiveDeckFromLastPosition();
+        }, delayMs);
+        return;
+      }
+      if (isRemoteHttp) {
+        this.stoppedByNetworkError = true;
+      }
       this.patch({
         isPlaying: false,
         loading: false,
@@ -279,6 +339,46 @@ export class MetroFuseAudioEngine {
     if (this.tempoGlideTimer !== null) {
       window.clearInterval(this.tempoGlideTimer);
       this.tempoGlideTimer = null;
+    }
+  }
+
+  private clearNetRetryTimer() {
+    if (this.netRetryTimer !== null) {
+      window.clearTimeout(this.netRetryTimer);
+      this.netRetryTimer = null;
+    }
+  }
+
+  private async retryActiveDeckFromLastPosition() {
+    const url = this.activeLoadUrl;
+    if (!url || this.swapping || this.crossfading) return;
+    const resumeAtSec = Math.max(0, this.lastKnownTimeSec);
+    const deck = this.active;
+    const opts = this.activeLoadOptions ?? undefined;
+    try {
+      this.patch({ loading: true, error: null });
+      await this.loadDeck(deck, url, { ...opts, revokePreviousBlob: false });
+      deck.audio.volume = this.snapshot.volume;
+      deck.audio.muted = this.snapshot.muted;
+      deck.audio.playbackRate = this.snapshot.playbackRate;
+      if (resumeAtSec > 0) {
+        const applySeek = () => {
+          if (Number.isFinite(deck.audio.duration)) {
+            deck.audio.currentTime = Math.min(resumeAtSec, Math.max(0, deck.audio.duration - 0.5));
+          } else {
+            deck.audio.currentTime = resumeAtSec;
+          }
+        };
+        if (deck.audio.readyState >= 1) {
+          applySeek();
+        } else {
+          deck.audio.addEventListener('loadedmetadata', applySeek, { once: true });
+        }
+      }
+      await deck.audio.play();
+      this.stoppedByNetworkError = false;
+    } catch {
+      // Subsequent error event (if any) handles backoff or surfacing the final error.
     }
   }
 
@@ -489,6 +589,12 @@ export class MetroFuseAudioEngine {
     incoming.audio.playbackRate = this.snapshot.playbackRate;
     incoming.preloadedKey = null;
     this.activeIdx = incomingIdx;
+    this.clearNetRetryTimer();
+    this.netRetryCount = 0;
+    this.lastKnownTimeSec = 0;
+    this.stoppedByNetworkError = false;
+    this.activeLoadUrl = null;
+    this.activeLoadOptions = null;
     void incoming.audio.play().catch(() => {});
     this.clearDeckMedia(outgoing, true);
     this.patch({ isPlaying: true, currentTimeMs: 0, loading: false, error: null });
@@ -557,6 +663,12 @@ export class MetroFuseAudioEngine {
     }
 
     this.activeIdx = incomingIdx;
+    this.clearNetRetryTimer();
+    this.netRetryCount = 0;
+    this.lastKnownTimeSec = entrySec;
+    this.stoppedByNetworkError = false;
+    this.activeLoadUrl = null;
+    this.activeLoadOptions = null;
     void incoming.audio.play().catch(() => {});
     this.patch({ isPlaying: true, currentTimeMs: Math.round(entrySec * 1000), loading: false, error: null });
 
@@ -603,6 +715,16 @@ export class MetroFuseAudioEngine {
     this.swapping = false;
     this.crossfading = false;
     this.clearTempoGlide();
+    this.clearNetRetryTimer();
+    this.netRetryCount = 0;
+    this.lastKnownTimeSec = 0;
+    this.stoppedByNetworkError = false;
+    this.activeLoadUrl = url;
+    this.activeLoadOptions = {
+      isHls: options?.isHls,
+      isBlobUrl: options?.isBlobUrl,
+      useProxyForRemote: options?.useProxyForRemote,
+    };
     this.nextTransitionPlan = null;
     this.ensureGraph();
     this.resetDeckFilter(this.active);
@@ -778,6 +900,16 @@ export class MetroFuseAudioEngine {
 
       this.activeIdx = incomingIdx;
       this.clearDeckMedia(outgoing, true);
+      this.clearNetRetryTimer();
+      this.netRetryCount = 0;
+      this.stoppedByNetworkError = false;
+      this.activeLoadUrl = url;
+      this.activeLoadOptions = {
+        isHls: options?.isHls,
+        isBlobUrl: false,
+        useProxyForRemote: options?.useProxyForRemote,
+      };
+      this.lastKnownTimeSec = incoming.audio.currentTime || 0;
       this.swapping = false;
       this.patch({
         swapping: false,
@@ -809,6 +941,12 @@ export class MetroFuseAudioEngine {
     this.swapping = false;
     this.crossfading = false;
     this.clearTempoGlide();
+    this.clearNetRetryTimer();
+    this.netRetryCount = 0;
+    this.lastKnownTimeSec = 0;
+    this.stoppedByNetworkError = false;
+    this.activeLoadUrl = null;
+    this.activeLoadOptions = null;
     this.nextTransitionPlan = null;
     this.resetDeckFilter(this.active);
     this.active.audio.pause();

@@ -54,8 +54,14 @@ export function WavySlider({
 
     let raf = 0;
     let last = performance.now();
+    let disposed = false;
 
     const draw = (now: number) => {
+      if (disposed || document.hidden) {
+        raf = 0;
+        return;
+      }
+
       const dtMs = Math.min(64, now - last);
       last = now;
 
@@ -142,11 +148,38 @@ export function WavySlider({
 
       if (playingRef.current || Math.abs(amplitudeRef.current - (playingRef.current ? 1 : 0)) > 0.005 || draggingRef.current) {
         raf = requestAnimationFrame(draw);
+      } else {
+        raf = 0;
       }
     };
 
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else if (!disposed && !raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(draw);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (!document.hidden) {
+      raf = requestAnimationFrame(draw);
+    }
+
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      canvas.width = 0;
+      canvas.height = 0;
+    };
   }, [fraction, amplitude, isPlaying, dragging, trackThickness]);
 
   const computeFraction = (clientX: number) => {

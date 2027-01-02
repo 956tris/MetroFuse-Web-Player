@@ -18,8 +18,14 @@ export function Visualizer({ isPlaying, height = 64, barCount = 36 }: Visualizer
 
     let rafId = 0;
     let phase = 0;
+    let disposed = false;
 
     const render = () => {
+      if (disposed || document.hidden) {
+        rafId = 0;
+        return;
+      }
+
       const dpr = window.devicePixelRatio || 1;
       const rect = canvas.getBoundingClientRect();
       const width = Math.max(100, Math.floor(rect.width));
@@ -73,8 +79,32 @@ export function Visualizer({ isPlaying, height = 64, barCount = 36 }: Visualizer
       rafId = requestAnimationFrame(render);
     };
 
-    rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!disposed && !rafId) {
+        rafId = requestAnimationFrame(render);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(render);
+    }
+
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      canvas.width = 0;
+      canvas.height = 0;
+    };
   }, [isPlaying, barCount]);
 
   return (

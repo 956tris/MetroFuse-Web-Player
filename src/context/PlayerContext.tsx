@@ -16,6 +16,7 @@ import { applyTheme } from '../lib/colorTheme';
 import { generateDemoTracks } from '../lib/demoTracks';
 import { fetchAllMetroFuseLyrics, parseLyrics } from '../lib/lyricsEngine';
 import { freshRadioTracks, pluginRuntime } from '../lib/pluginRuntime';
+import { getEffectiveQuality, isSlowOrConstrainedNetwork } from '../lib/networkQuality';
 import { resolveAppleCover, type AppleAlbumArtwork } from '../lib/appleArtwork';
 import { hostDiscordCover } from '../lib/discordArtwork';
 import { useDiscordPresence } from '../lib/discordPresence';
@@ -354,7 +355,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [engineState, setEngineState] = useState<AudioEngineSnapshot>(() => audioEngine.getSnapshot());
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<RepeatMode>('off');
-  const [audioQuality, setAudioQualityState] = useState<AudioQualityPreset>(initialPrefs.audioQuality ?? 'HIGH');
+  const [audioQuality, setAudioQualityState] = useState<AudioQualityPreset>(initialPrefs.audioQuality ?? 'AUTO');
   const [proxyRemoteAudio, setProxyRemoteAudioState] = useState<boolean>(initialPrefs.proxyRemoteAudio ?? true);
   const [autoplay, setAutoplayState] = useState<boolean>(initialPrefs.autoplay ?? true);
   const [startedTrackId, setStartedTrackId] = useState<string | null>(null);
@@ -753,6 +754,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         return analysis;
       }
       // Fallback for live streams on first play: bounded 1.5 MiB Range-slice analysis
+      // Skip on constrained/slow networks when quality is AUTO to preserve bandwidth and avoid stalls
+      if (qualityRef.current === 'AUTO' && isSlowOrConstrainedNetwork()) return null;
       const streamInfo =
         resolvedStreamUrlsRef.current.get(track.id) ??
         (track.streamUrl ? { url: track.streamUrl, useProxy: proxyRef.current } : undefined);
@@ -868,7 +871,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         }
 
         // 4. Resolve preferred/lossless source directly in background for the upcoming track
-        const resolved = await pluginRuntime.resolveAudioStream(nextItem, qualityRef.current);
+        const resolved = await pluginRuntime.resolveAudioStream(nextItem, getEffectiveQuality(qualityRef.current));
         if (cancelled || !resolved.stream?.locator) return;
         const stream = resolved.stream;
         const exactCodec = detectExactCodec(stream.codec, stream.mimeType, stream.locator);
@@ -1254,7 +1257,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
       // Sequential fast-start plan: start on the fastest non-lossless source immediately, then silently upgrade
       // to the #1 higher-quality/lossless source once playback is running (zero parallel resolve racing!).
-      const fastPlan = pluginRuntime.getFastStartPlan(track, qualityRef.current);
+      const effectiveQuality = getEffectiveQuality(qualityRef.current);
+      const skipUpgradeForNetwork = qualityRef.current === 'AUTO' && isSlowOrConstrainedNetwork();
+      const fastPlan = pluginRuntime.getFastStartPlan(track, effectiveQuality);
       const failedPlugins: string[] = [];
       let played = false;
       let playedPluginId: string | undefined;
@@ -1265,7 +1270,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         const useFastFirst = attempt === 0 && fastPlan && !failedPlugins.includes(fastPlan.fastPluginId);
         const resolved = await pluginRuntime.resolveAudioStream(
           track,
-          qualityRef.current,
+          effectiveQuality,
           failedPlugins,
           useFastFirst ? [fastPlan.fastPluginId] : undefined,
         );
@@ -1319,14 +1324,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       }
 
       // Deferred sequential lossless upgrade (only if we started on the fast lower-tier source)
-      if (played && fastPlan && playedPluginId === fastPlan.fastPluginId && fastPlan.upgradePluginIds.length > 0) {
+      if (
+        played &&
+        !skipUpgradeForNetwork &&
+        fastPlan &&
+        playedPluginId === fastPlan.fastPluginId &&
+        fastPlan.upgradePluginIds.length > 0
+      ) {
         upgradeTimerRef.current = window.setTimeout(() => {
           upgradeTimerRef.current = null;
           if (myGen !== playbackGenRef.current) return;
           void (async () => {
             const upgraded = await pluginRuntime.resolveAudioStream(
               track,
-              qualityRef.current,
+              effectiveQuality,
               failedPlugins,
               fastPlan.upgradePluginIds,
             );
