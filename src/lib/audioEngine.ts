@@ -68,6 +68,10 @@ export class MetroFuseAudioEngine {
   private lastKnownTimeSec = 0;
   private netRetryCount = 0;
   private netRetryTimer: number | null = null;
+  private stallWatchdogTimer: number | null = null;
+  private lastProgressSec = 0;
+  private recoveringStream = false;
+  private onStreamRecoverCallback: ((resumeAtSec: number) => Promise<boolean>) | null = null;
   private stoppedByNetworkError = false;
   private activeLoadUrl: string | null = null;
   private activeLoadOptions: {
@@ -135,15 +139,22 @@ export class MetroFuseAudioEngine {
       this.netRetryCount = 0;
       this.stoppedByNetworkError = false;
       this.clearNetRetryTimer();
+      this.clearStallWatchdog();
       this.patch({ isPlaying: true, loading: false, error: null });
     });
     audio.addEventListener('pause', () => {
       if (!isActive() || this.swapping) return;
+      this.clearStallWatchdog();
       this.patch({ isPlaying: false });
     });
     audio.addEventListener('waiting', () => {
       if (!isActive() || this.swapping) return;
+      this.armStallWatchdog();
       this.patch({ loading: true });
+    });
+    audio.addEventListener('stalled', () => {
+      if (!isActive() || this.swapping || audio.paused) return;
+      this.armStallWatchdog();
     });
     audio.addEventListener('canplay', () => {
       if (!isActive() || this.swapping) return;
@@ -155,6 +166,10 @@ export class MetroFuseAudioEngine {
       if (!isActive() || this.swapping) return;
       const curSec = audio.currentTime || 0;
       if (curSec > 0) {
+        if (Math.abs(curSec - this.lastProgressSec) > 0.15) {
+          this.lastProgressSec = curSec;
+          this.clearStallWatchdog();
+        }
         this.lastKnownTimeSec = curSec;
       }
       const curMs = Math.round(curSec * 1000);
@@ -193,6 +208,7 @@ export class MetroFuseAudioEngine {
     });
     audio.addEventListener('ended', () => {
       if (!isActive() || this.swapping || this.crossfading) return;
+      this.clearStallWatchdog();
       if (this.gaplessEnabled && this.standby.preloadedKey) {
         this.triggerGaplessAdvance();
         return;
@@ -202,28 +218,8 @@ export class MetroFuseAudioEngine {
     });
     audio.addEventListener('error', () => {
       if (!isActive() || this.swapping || this.crossfading) return;
-      const rawUrl = this.activeLoadUrl;
-      const isRemoteHttp = Boolean(rawUrl && /^https?:\/\//i.test(rawUrl) && !this.activeLoadOptions?.isBlobUrl);
-      if (isRemoteHttp && this.netRetryCount < 2) {
-        this.netRetryCount += 1;
-        this.stoppedByNetworkError = true;
-        const delayMs = this.netRetryCount === 1 ? 1500 : 4000;
-        this.clearNetRetryTimer();
-        this.patch({ loading: true, error: null });
-        this.netRetryTimer = window.setTimeout(() => {
-          this.netRetryTimer = null;
-          void this.retryActiveDeckFromLastPosition();
-        }, delayMs);
-        return;
-      }
-      if (isRemoteHttp) {
-        this.stoppedByNetworkError = true;
-      }
-      this.patch({
-        isPlaying: false,
-        loading: false,
-        error: 'Audio playback failed. The stream format or remote host may be unavailable.',
-      });
+      this.clearStallWatchdog();
+      this.handleNetworkFailure();
     });
 
     return deck;
@@ -352,9 +348,106 @@ export class MetroFuseAudioEngine {
     }
   }
 
-  private async retryActiveDeckFromLastPosition() {
-    const url = this.activeLoadUrl;
-    if (!url || this.swapping || this.crossfading) return;
+  private clearStallWatchdog() {
+    if (this.stallWatchdogTimer !== null) {
+      window.clearTimeout(this.stallWatchdogTimer);
+      this.stallWatchdogTimer = null;
+    }
+  }
+
+  private armStallWatchdog() {
+    const rawUrl = this.activeLoadUrl;
+    const isRemoteHttp = Boolean(rawUrl && /^https?:\/\//i.test(rawUrl) && !this.activeLoadOptions?.isBlobUrl);
+    if (!isRemoteHttp || this.swapping || this.crossfading || this.recoveringStream) return;
+    if (this.stallWatchdogTimer !== null) return;
+    this.stallWatchdogTimer = window.setTimeout(() => {
+      this.stallWatchdogTimer = null;
+      if (this.swapping || this.crossfading || this.recoveringStream) return;
+      if (this.active.audio.paused) return;
+      this.handleNetworkFailure();
+    }, 4500);
+  }
+
+  private withWorkerRetryParam(rawUrl: string): string {
+    try {
+      const parsed = new URL(rawUrl);
+      const isWorkerMedia = parsed.hostname.endsWith('.workers.dev') && parsed.pathname.includes('/media/');
+      if (!isWorkerMedia) return rawUrl;
+      parsed.searchParams.set('_retry', String(Date.now()));
+      return parsed.toString();
+    } catch {
+      return rawUrl;
+    }
+  }
+
+  private handleNetworkFailure() {
+    const rawUrl = this.activeLoadUrl;
+    const isRemoteHttp = Boolean(rawUrl && /^https?:\/\//i.test(rawUrl) && !this.activeLoadOptions?.isBlobUrl);
+    if (isRemoteHttp && this.netRetryCount < 1) {
+      this.netRetryCount += 1;
+      this.stoppedByNetworkError = true;
+      this.clearNetRetryTimer();
+      this.patch({ loading: true, error: null });
+      this.netRetryTimer = window.setTimeout(() => {
+        this.netRetryTimer = null;
+        void this.retryActiveDeckFromLastPosition(true);
+      }, 800);
+      return;
+    }
+    if (isRemoteHttp && this.netRetryCount < 2 && this.onStreamRecoverCallback) {
+      this.netRetryCount += 1;
+      this.stoppedByNetworkError = true;
+      this.clearNetRetryTimer();
+      this.patch({ loading: true, error: null });
+      const resumeAtSec = Math.max(0, this.lastKnownTimeSec);
+      this.netRetryTimer = window.setTimeout(() => {
+        this.netRetryTimer = null;
+        if (this.swapping || this.crossfading || this.recoveringStream) return;
+        this.recoveringStream = true;
+        void this.onStreamRecoverCallback?.(resumeAtSec)
+          .then((ok) => {
+            if (ok) {
+              this.netRetryCount = 0;
+              this.stoppedByNetworkError = false;
+            } else {
+              this.patch({
+                isPlaying: false,
+                loading: false,
+                error: 'Audio playback failed. The stream format or remote host may be unavailable.',
+              });
+            }
+          })
+          .catch(() => {
+            this.patch({
+              isPlaying: false,
+              loading: false,
+              error: 'Audio playback failed. The stream format or remote host may be unavailable.',
+            });
+          })
+          .finally(() => {
+            this.recoveringStream = false;
+          });
+      }, 1200);
+      return;
+    }
+    if (isRemoteHttp) {
+      this.stoppedByNetworkError = true;
+    }
+    this.patch({
+      isPlaying: false,
+      loading: false,
+      error: 'Audio playback failed. The stream format or remote host may be unavailable.',
+    });
+  }
+
+  setStreamRecoverCallback(cb: ((resumeAtSec: number) => Promise<boolean>) | null) {
+    this.onStreamRecoverCallback = cb;
+  }
+
+  private async retryActiveDeckFromLastPosition(forceFreshRelay = false) {
+    const rawUrl = this.activeLoadUrl;
+    if (!rawUrl || this.swapping || this.crossfading) return;
+    const url = forceFreshRelay ? this.withWorkerRetryParam(rawUrl) : rawUrl;
     const resumeAtSec = Math.max(0, this.lastKnownTimeSec);
     const deck = this.active;
     const opts = this.activeLoadOptions ?? undefined;

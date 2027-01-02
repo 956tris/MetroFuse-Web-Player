@@ -1922,6 +1922,39 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     audioEngine.setOnEnded(() => {
       void nextTrack();
     });
+    audioEngine.setStreamRecoverCallback(async (resumeAtSec) => {
+      const q = queueRef.current;
+      const idx = queueIndexRef.current;
+      const track = q[idx];
+      if (!track) return false;
+      const myGen = playbackGenRef.current;
+      const effectiveQuality = getEffectiveQuality(qualityRef.current);
+      const exclude: string[] = [];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (myGen !== playbackGenRef.current) return false;
+        const resolved = await pluginRuntime.resolveAudioStream(track, effectiveQuality, exclude);
+        if (myGen !== playbackGenRef.current) return false;
+        if (!resolved.stream?.locator) break;
+        const stream = resolved.stream;
+        const isHls = stream.transport === 'HLS' || /\.m3u8(\?|$)/i.test(stream.locator);
+        const bypassProxy = shouldBypassProxy(stream.locator, stream.attributes);
+        const ok = await audioEngine.loadAndPlay(stream.locator, {
+          isHls,
+          durationHintMs: stream.durationSeconds ? Math.round(stream.durationSeconds * 1000) : track.durationMs,
+          useProxyForRemote: bypassProxy ? false : proxyRef.current,
+        });
+        if (ok) {
+          if (resumeAtSec > 0.5) {
+            audioEngine.seek(Math.round(resumeAtSec * 1000));
+          }
+          showToast('Stream reconnected');
+          return true;
+        }
+        if (resolved.pluginId) exclude.push(resolved.pluginId);
+        else break;
+      }
+      return false;
+    });
     audioEngine.setOnCrossfadeAdvance(() => {
       const q = queueRef.current;
       const idx = queueIndexRef.current;
