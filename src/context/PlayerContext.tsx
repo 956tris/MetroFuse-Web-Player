@@ -405,6 +405,62 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const analyzingTrackIdsRef = useRef<Set<string>>(new Set());
   const preloadedNextFormatRef = useRef<{ trackId: string; format?: AudioFormatInfo } | null>(null);
   const resolvedStreamUrlsRef = useRef<Map<string, { url: string; useProxy: boolean }>>(new Map());
+  const resolvedFormatsRef = useRef<Map<string, AudioFormatInfo>>(new Map());
+
+  const rememberTrackFormat = useCallback((trackId: string, format: AudioFormatInfo, durationMs?: number) => {
+    if (!trackId || !format) return;
+    resolvedFormatsRef.current.set(trackId, format);
+    if (resolvedFormatsRef.current.size > 150) {
+      const oldest = resolvedFormatsRef.current.keys().next().value;
+      if (oldest) resolvedFormatsRef.current.delete(oldest);
+    }
+    setQueue((prev) =>
+      prev.map((t) =>
+        t.id === trackId ? { ...t, format, durationMs: durationMs || t.durationMs } : t,
+      ),
+    );
+  }, []);
+
+  const buildStreamFormat = useCallback(
+    (
+      track: Track,
+      stream: NonNullable<Awaited<ReturnType<typeof pluginRuntime.resolveAudioStream>>['stream']>,
+      resolvedPluginId?: string,
+    ): AudioFormatInfo => {
+      const exactCodec = detectExactCodec(stream.codec, stream.mimeType, stream.locator);
+      const durationSec =
+        (stream.durationSeconds && stream.durationSeconds > 0 ? stream.durationSeconds : 0) ||
+        (track.durationMs && track.durationMs > 0 ? track.durationMs / 1000 : 0);
+      const computedBitrateKbps =
+        stream.contentLength && stream.contentLength > 0 && durationSec > 0
+          ? Math.round((stream.contentLength * 8) / durationSec / 1000)
+          : undefined;
+      const bitrateKbps = stream.bitrate
+        ? stream.bitrate > 10_000
+          ? Math.round(stream.bitrate / 1000)
+          : Math.round(stream.bitrate)
+        : computedBitrateKbps;
+      const bitDepthVal =
+        stream.bitDepth ?? (stream.attributes?.bitDepth ? Number(stream.attributes.bitDepth) || undefined : undefined);
+      const sourcePluginName = resolvedPluginId
+        ? pluginRuntime.getInstalled().find((p) => p.id === resolvedPluginId)?.manifest.name || resolvedPluginId
+        : undefined;
+      const baseFmt = {
+        container: stream.mimeType?.split('/')[1]?.split(';')[0]?.toUpperCase() || exactCodec,
+        codec: exactCodec,
+        sampleRateHz: stream.sampleRate || undefined,
+        bitDepth: bitDepthVal,
+        bitrateKbps,
+        lossless: /^(FLAC|ALAC|PCM)$/i.test(exactCodec) || stream.attributes?.lossless === 'true',
+        hiRes: Boolean((stream.sampleRate && stream.sampleRate > 48000) || (bitDepthVal && bitDepthVal > 16)),
+        fileSizeBytes: stream.contentLength || undefined,
+        sourceLabel: sourcePluginName,
+        sourcePluginId: resolvedPluginId,
+      };
+      return { ...baseFmt, badgeLabel: formatBadgeLabel(baseFmt) };
+    },
+    [],
+  );
 
   const rememberResolvedStreamUrl = useCallback((trackId: string, url: string, useProxy: boolean) => {
     if (!url || /^blob:/i.test(url) || /\.m3u8(\?|$)/i.test(url)) return;
@@ -873,7 +929,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           if (cl > 32 * 1024 * 1024) return;
           const blob = await res.blob();
           if (abortCtrl.signal.aborted || blob.size === 0 || blob.size > 32 * 1024 * 1024) return;
-          await storageDb.saveCachedAudio(trackId, blob, blob.type || res.headers.get('content-type') || 'audio/mpeg');
+          const fmtToSave = resolvedFormatsRef.current.get(trackId) ?? currentTrack.format;
+          await storageDb.saveCachedAudio(
+            trackId,
+            blob,
+            blob.type || res.headers.get('content-type') || 'audio/mpeg',
+            fmtToSave,
+          );
         } catch {
           // Non-fatal background optimization; ignore network/CORS/abort failures.
         }
@@ -1210,6 +1272,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       const cachedAudio = await storageDb.getCachedAudio(track.id).catch(() => undefined);
       if (myGen !== playbackGenRef.current) return;
       if (cachedAudio?.blob && cachedAudio.blob.size > 0) {
+        const restoredFmt =
+          cachedAudio.format ?? resolvedFormatsRef.current.get(track.id) ?? track.format;
+        if (restoredFmt) {
+          rememberTrackFormat(track.id, restoredFmt);
+        } else {
+          // Backfill badge for older cache entries saved before format persistence existed.
+          void inspectAudioFile(new File([cachedAudio.blob], track.title || 'audio', { type: cachedAudio.mimeType || cachedAudio.blob.type }))
+            .then((parsed) => {
+              if (!parsed?.format || myGen !== playbackGenRef.current) return;
+              rememberTrackFormat(track.id, parsed.format);
+              void storageDb.updateCachedAudioFormat(track.id, parsed.format).catch(() => {});
+            })
+            .catch(() => {});
+        }
         const blobUrl = URL.createObjectURL(cachedAudio.blob);
         setStartedTrackId(track.id);
         const ok = await audioEngine.loadAndPlay(blobUrl, {
@@ -1337,7 +1413,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
             };
             nextFmt.badgeLabel = formatBadgeLabel(nextFmt);
             if (myGen !== playbackGenRef.current) return;
-            setQueue((prev) => prev.map((t) => (t.id === track.id ? { ...t, format: nextFmt } : t)));
+            rememberTrackFormat(track.id, nextFmt);
+            void storageDb.updateCachedAudioFormat(track.id, nextFmt).catch(() => {});
           } catch {
             // Non-blocking enrichment; leave existing badge untouched on error.
           }
@@ -1374,13 +1451,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         const stream = resolved.stream;
-        const resolvedFormat = toAudioFormat(stream, resolved.pluginId);
+        const resolvedFormat = buildStreamFormat(track, stream, resolved.pluginId);
         const resolvedDurationMs = stream.durationSeconds ? Math.round(stream.durationSeconds * 1000) : track.durationMs;
-        setQueue((prev) =>
-          prev.map((t) =>
-            t.id === track.id ? { ...t, format: resolvedFormat, durationMs: resolvedDurationMs || t.durationMs } : t,
-          ),
-        );
+        rememberTrackFormat(track.id, resolvedFormat, resolvedDurationMs);
 
         const isHls = stream.transport === 'HLS' || /\.m3u8(\?|$)/i.test(stream.locator);
         const bypassProxy = shouldBypassProxy(stream.locator, stream.attributes);
@@ -1444,11 +1517,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
               useProxyForRemote: upBypass ? false : proxyRef.current,
             });
             if (!swapped || myGen !== playbackGenRef.current) return;
-            setQueue((prev) =>
-              prev.map((t) =>
-                t.id === track.id ? { ...t, format: upFormat, durationMs: upDurationMs || t.durationMs } : t,
-              ),
-            );
+            rememberTrackFormat(track.id, upFormat, upDurationMs);
+            void storageDb.updateCachedAudioFormat(track.id, upFormat).catch(() => {});
             probeFlacStreamInfo(upStream.locator, upFormat, upDurationMs, upBypass);
             showToast(`Upgraded to ${upFormat.badgeLabel || 'FLAC'}`);
           })();
@@ -1469,10 +1539,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         setRadioSeedTrack(null);
         setRadioContinuation(null);
       }
-      setQueue(newTracks);
+      const hydratedTracks = newTracks.map((t) => {
+        if (t.format) return t;
+        const known = resolvedFormatsRef.current.get(t.id);
+        return known ? { ...t, format: known } : t;
+      });
+      setQueue(hydratedTracks);
       setQueueIndex(idx);
-      pluginRuntime.emitEvent('queue_changed', { length: newTracks.length, index: idx });
-      await startTrackPlayback(newTracks[idx]);
+      pluginRuntime.emitEvent('queue_changed', { length: hydratedTracks.length, index: idx });
+      await startTrackPlayback(hydratedTracks[idx]);
     },
     [startTrackPlayback],
   );
@@ -1956,6 +2031,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           useProxyForRemote: bypassProxy ? false : proxyRef.current,
         });
         if (ok) {
+          const recoveredFmt = buildStreamFormat(track, stream, resolved.pluginId);
+          rememberTrackFormat(track.id, recoveredFmt);
           if (resumeAtSec > 0.5) {
             audioEngine.seek(Math.round(resumeAtSec * 1000));
           }
@@ -1975,9 +2052,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       const nextItem = q[nextIdx];
       const preloadedMeta = preloadedNextFormatRef.current;
       preloadedNextFormatRef.current = null;
+      const knownFmt = preloadedMeta?.trackId === nextItem.id && preloadedMeta.format
+        ? preloadedMeta.format
+        : nextItem.format ?? resolvedFormatsRef.current.get(nextItem.id);
       const promotedItem =
-        preloadedMeta?.trackId === nextItem.id && preloadedMeta.format
-          ? { ...nextItem, format: preloadedMeta.format }
+        knownFmt && knownFmt !== nextItem.format
+          ? { ...nextItem, format: knownFmt }
           : nextItem;
       if (promotedItem !== nextItem) {
         setQueue((prev) => prev.map((t, i) => (i === nextIdx && t.id === nextItem.id ? promotedItem : t)));

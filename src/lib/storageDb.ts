@@ -1,4 +1,4 @@
-import type { InstalledPluginRecord, LyricsDocument, Playlist, Track } from '../types/models';
+import type { AudioFormatInfo, InstalledPluginRecord, LyricsDocument, Playlist, Track } from '../types/models';
 
 const DB_NAME = 'metrofuse-web-db';
 const DB_VERSION = 2;
@@ -11,6 +11,7 @@ export interface CachedAudioEntry {
   sizeBytes: number;
   savedAt: number;
   lastPlayedAt: number;
+  format?: AudioFormatInfo;
 }
 
 type StoreName =
@@ -171,7 +172,7 @@ export const storageDb = {
     void idbPut('cachedAudio', trackId, { ...entry, lastPlayedAt: Date.now() }).catch(() => {});
     return entry;
   },
-  async saveCachedAudio(trackId: string, blob: Blob, mimeType?: string): Promise<void> {
+  async saveCachedAudio(trackId: string, blob: Blob, mimeType?: string, format?: AudioFormatInfo): Promise<void> {
     if (!blob || blob.size === 0 || blob.size > 64 * 1024 * 1024) return;
     const now = Date.now();
     await idbPut('cachedAudio', trackId, {
@@ -181,6 +182,7 @@ export const storageDb = {
       sizeBytes: blob.size,
       savedAt: now,
       lastPlayedAt: now,
+      ...(format ? { format } : {}),
     } satisfies CachedAudioEntry);
     // Evict least-recently-played entries if over 200 MiB
     const all = await idbGetAll<CachedAudioEntry>('cachedAudio');
@@ -194,6 +196,11 @@ export const storageDb = {
         total -= old.sizeBytes || 0;
       }
     }
+  },
+  async updateCachedAudioFormat(trackId: string, format: AudioFormatInfo): Promise<void> {
+    const existing = await idbGet<CachedAudioEntry>('cachedAudio', trackId);
+    if (!existing) return;
+    await idbPut('cachedAudio', trackId, { ...existing, format });
   },
   async getCacheStats(): Promise<{ tracks: number; sizeBytes: number; lyrics: number }> {
     const [audio, lyrics] = await Promise.all([
