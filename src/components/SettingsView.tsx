@@ -17,7 +17,7 @@ import { usePlayer, type PlayerBackgroundStyle } from '../context/PlayerContext'
 import type { AudioQualityPreset, ThemeMode } from '../types/models';
 import { AudioPriorityLadder } from './AudioPriorityLadder';
 import { EqualizerPanel } from './EqualizerPanel';
-import type { AppInterface } from '../lib/appInterface';
+import type { AppInterface, InterfacePalette } from '../lib/appInterface';
 import { getCustomProxyBaseUrl, setCustomProxyBaseUrl } from '../lib/corsProxy';
 
 type SettingsSection = 'appearance' | 'player' | 'discord' | 'local' | 'shortcuts' | 'about';
@@ -42,9 +42,11 @@ const QUALITY_OPTIONS: AudioQualityPreset[] = ['AUTO', 'HIGH', 'MP4', 'LOW'];
  * Mirrors MetroFuse Desktop SettingsOverlay.kt:
  * Centered 24dp rounded Material 3 Dialog with left category sidebar and scrollable settings pane.
  */
-export function SettingsOverlay({ appInterface, onInterfaceChange }: {
+export function SettingsOverlay({ appInterface, onInterfaceChange, interfacePalette, onPaletteChange }: {
   appInterface: AppInterface;
   onInterfaceChange: (value: AppInterface) => void;
+  interfacePalette: InterfacePalette;
+  onPaletteChange: (value: InterfacePalette) => void;
 }) {
   const {
     settingsOpen,
@@ -130,6 +132,15 @@ export function SettingsOverlay({ appInterface, onInterfaceChange }: {
                   <option value="metroflow">MetroFlow</option>
                 </select>
               </label>
+              {appInterface !== 'default' && (
+                <label className="surface-card interface-setting">
+                  <span>Interface palette</span>
+                  <select value={interfacePalette} onChange={(event) => onPaletteChange(event.currentTarget.value as InterfacePalette)}>
+                    <option value="reference">Reference</option>
+                    <option value="custom">{appInterface === 'roselight' ? 'Indigo' : 'Seafoam'}</option>
+                  </select>
+                </label>
+              )}
               <label className="surface-card">
                 <input type="checkbox" checked={appleCovers} onChange={(event) => setAppleCovers(event.target.checked)} />
                 {' '}Apple Music animated covers in the player

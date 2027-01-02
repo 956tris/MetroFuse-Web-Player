@@ -1353,8 +1353,16 @@
   .desktop-side-pane {
     position: fixed;
     inset: 48px 0 88px 0;
-    width: 100%;
+    width: 100% !important;
     z-index: 45;
+  }
+
+  .desktop-side-pane-wrap {
+    width: 0 !important;
+  }
+
+  .desktop-side-pane-wrap .pane-resize-handle {
+    display: none;
   }
 
   .titlebar-search {

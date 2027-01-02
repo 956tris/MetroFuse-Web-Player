@@ -8,6 +8,7 @@ import { AudioQualityBadge } from './AudioQualityBadge';
 import { PlayerConnectedControls } from './PlayerConnectedControls';
 import { PlayerPrimaryControls } from './PlayerPrimaryControls';
 import { WavySlider } from './WavySlider';
+import { ReferencePlayerBar } from './ReferencePlayerBar';
 
 /**
  * 1:1 Port of MetroFuse Desktop `StandardBottomPlayer` (Player.kt):
@@ -18,6 +19,10 @@ import { WavySlider } from './WavySlider';
  * - Right: M3E `PlayerConnectedControls` with hover/scroll vertical Volume popup
  */
 export function PlayerBar({ appInterface }: { appInterface: AppInterface }) {
+  return appInterface === 'default' ? <MetroFusePlayerBar /> : <ReferencePlayerBar appInterface={appInterface} />;
+}
+
+function MetroFusePlayerBar() {
   const {
     currentTrack,
     nowPlayingOpen,
@@ -50,13 +55,7 @@ export function PlayerBar({ appInterface }: { appInterface: AppInterface }) {
 
   const coverRef = useRef<HTMLButtonElement | null>(null);
 
-  if (!currentTrack) {
-    return appInterface === 'roselight' ? (
-      <footer className="desktop-bottom-player interface-idle-player" aria-label="Playback">
-        <Music2 size={18} aria-hidden="true" /> Nothing playing
-      </footer>
-    ) : null;
-  }
+  if (!currentTrack) return null;
 
   const toggleDrawer = (tab: Exclude<DrawerTab, null>) => {
     setDrawerTab(drawerTab === tab ? null : tab);
@@ -73,27 +72,13 @@ export function PlayerBar({ appInterface }: { appInterface: AppInterface }) {
     <footer className="desktop-bottom-player" aria-label="Playback">
       <div className="bottom-progress-strip">
         <span className="progress-time-label">{formatDuration(engineState.currentTimeMs)}</span>
-        {appInterface === 'default' ? (
-          <WavySlider
-            value={engineState.currentTimeMs}
-            max={Math.max(1, duration)}
-            isPlaying={engineState.isPlaying}
-            onSeek={seek}
-            height={22}
-          />
-        ) : (
-          <input
-            className="interface-seek"
-            type="range"
-            aria-label="Playback position"
-            aria-valuetext={formatDuration(engineState.currentTimeMs)}
-            min={0}
-            max={Math.max(1, duration)}
-            value={engineState.currentTimeMs}
-            disabled={duration <= 0}
-            onChange={(event) => seek(event.currentTarget.valueAsNumber)}
-          />
-        )}
+        <WavySlider
+          value={engineState.currentTimeMs}
+          max={Math.max(1, duration)}
+          isPlaying={engineState.isPlaying}
+          onSeek={seek}
+          height={22}
+        />
         <span className="progress-time-label">{formatDuration(duration)}</span>
       </div>
 

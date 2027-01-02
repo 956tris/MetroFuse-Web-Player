@@ -43,7 +43,7 @@ import type {
   Track,
 } from '../types/models';
 
-export type NavTab = 'home' | 'library' | 'history' | 'stats' | 'plugins' | 'search' | 'collection';
+export type NavTab = 'home' | 'new' | 'radio' | 'library' | 'history' | 'stats' | 'plugins' | 'search' | 'collection';
 export type DrawerTab = 'lyrics' | 'queue' | 'eq' | 'inspector' | null;
 export type PlayerBackgroundStyle = 'gradient' | 'blurred' | 'liquid' | 'solid';
 

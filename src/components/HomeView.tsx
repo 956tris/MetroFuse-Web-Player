@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { pluginRuntime } from '../lib/pluginRuntime';
+import type { AppInterface } from '../lib/appInterface';
 import type { HomeShelfItem } from '../types/models';
 
 /**
@@ -21,7 +22,10 @@ import type { HomeShelfItem } from '../types/models';
  * - When active Music Frontend is a plugin (e.g. YouTube Music, JioSaavn, SoundCloud):
  *   renders that frontend's Home shelves (ROWS_GRID + CARDS) with loading placeholder, RetryableError, and pagination!
  */
-export function HomeView() {
+export function HomeView({ page = 'home', appInterface = 'default' }: {
+  page?: 'home' | 'new' | 'radio';
+  appInterface?: AppInterface;
+}) {
   const {
     tracks,
     homeFrontends,
@@ -46,6 +50,11 @@ export function HomeView() {
 
   const activeFrontend = homeFrontends.find((f) => f.pluginId === homeSelection) ?? null;
   const likedTracks = tracks.filter((t) => t.liked);
+  const visibleShelves = homeShelves.filter((shelf) => {
+    if (page === 'radio') return /radio|station/i.test(shelf.title);
+    if (page === 'new') return /new|recent|release|latest|fresh/i.test(shelf.title);
+    return true;
+  });
 
   const handleShelfItemClick = async (item: HomeShelfItem, shelfTracks?: HomeShelfItem[]) => {
     if (item.track) {
@@ -79,6 +88,10 @@ export function HomeView() {
       });
     }
   };
+
+  if (homeSelection === 'offline' && page !== 'home') {
+    return <p className="reference-empty">Choose a music source to browse {page === 'radio' ? 'stations' : 'new releases'}.</p>;
+  }
 
   const handleShelfQuickPlay = async (item: HomeShelfItem, shelfTracks?: HomeShelfItem[]) => {
     if (item.track) {
@@ -174,7 +187,8 @@ export function HomeView() {
 
     return (
       <div>
-        {homeShelves.map((shelf, idx) => {
+        {visibleShelves.length === 0 && <p className="reference-empty">This source has no {page === 'radio' ? 'featured stations' : 'new releases'}.</p>}
+        {visibleShelves.map((shelf, idx) => {
           const isRowsGrid = shelf.layout === 'ROWS_GRID' && shelf.items.every((i) => i.track);
           const shelfTracks = shelf.items
             .map((i) => i.track)
@@ -353,10 +367,20 @@ export function HomeView() {
   return (
     <div>
       {fileInputs}
+      {appInterface === 'metroflow' && (
+        <section className="reference-quick-grid" aria-label="Quick access">
+          {tracks.slice(0, 8).map((track) => (
+            <button type="button" key={track.id} onClick={() => void playTrack(track, tracks)}>
+              {track.artworkUrl ? <img src={track.artworkUrl} alt="" /> : <Music2 size={20} aria-hidden="true" />}
+              <span>{track.title}</span>
+            </button>
+          ))}
+        </section>
+      )}
 
       <section>
         <div className="section-bar">
-          <h2 className="section-heading">Quick picks</h2>
+          <h2 className="section-heading">{appInterface === 'default' ? 'Quick picks' : 'Recently Added'}</h2>
           <div style={{ display: 'flex', gap: 6 }}>
             <button className="btn btn-secondary btn-sm" onClick={() => fileRef.current?.click()}>
               <Upload size={14} /> Add files

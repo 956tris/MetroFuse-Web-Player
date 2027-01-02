@@ -12,10 +12,12 @@ import {
   Music2,
   PanelLeftClose,
   Puzzle,
+  Radio,
   RefreshCw,
   Search,
   Settings,
   Sliders,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -29,6 +31,7 @@ import { LyricsPanel } from './components/LyricsPanel';
 import { MusicFrontendSelector } from './components/MusicFrontendSelector';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { PlayerBar } from './components/PlayerBar';
+import { ReferenceNowPlaying } from './components/ReferenceNowPlaying';
 import { PluginsView } from './components/PluginsView';
 import { ProxiedLoginModal } from './components/ProxiedLoginModal';
 import { QueuePanel } from './components/QueuePanel';
@@ -38,13 +41,14 @@ import { StatsView } from './components/StatsView';
 import { TurnstileModal } from './components/TurnstileModal';
 import { PlayerProvider, usePlayer, type NavTab } from './context/PlayerContext';
 import { pluginRuntime } from './lib/pluginRuntime';
-import { type AppInterface, loadAppInterface, saveAppInterface } from './lib/appInterface';
+import { type AppInterface, type InterfacePalette, loadAppInterface, loadInterfacePalette, saveAppInterface, saveInterfacePalette } from './lib/appInterface';
 import './App.css';
 import './styles/appInterfaces.css';
 
 function MetroFuseDesktopShell() {
   const {
     activeTab,
+    videoMode,
     setActiveTab,
     drawerTab,
     setDrawerTab,
@@ -72,12 +76,18 @@ function MetroFuseDesktopShell() {
   const activeLoginInfo = homeSelection !== 'offline' ? pluginRuntime.getPluginLoginInfo(homeSelection) : null;
 
   const [appInterface, setAppInterface] = useState(loadAppInterface);
+  const [interfacePalette, setInterfacePalette] = useState(loadInterfacePalette);
+  const choosePalette = (value: InterfacePalette) => {
+    setInterfacePalette(value);
+    saveInterfacePalette(value);
+  };
   const [railPreference, setRailExpanded] = useState<boolean>();
   const railExpanded = railPreference ?? appInterface !== 'default';
   const chooseInterface = (value: AppInterface) => {
     setAppInterface(value);
     setRailExpanded(undefined);
     saveAppInterface(value);
+    if (value !== 'roselight' && (activeTab === 'new' || activeTab === 'radio')) setActiveTab('home');
   };
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -170,6 +180,24 @@ function MetroFuseDesktopShell() {
     { id: 'stats', label: 'Statistics', icon: <BarChart3 size={20} /> },
     { id: 'plugins', label: 'Plugins', icon: <Puzzle size={20} />, badge: plugins.filter((p) => p.enabled).length || undefined },
   ];
+  const desktopRailItems: typeof railItems = appInterface === 'roselight'
+    ? [
+        railItems[0],
+        { id: 'new' as const, label: 'New', icon: <Sparkles size={19} /> },
+        { id: 'radio' as const, label: 'Radio', icon: <Radio size={19} /> },
+        ...railItems.slice(1),
+      ]
+    : railItems;
+  const searchRailItem = { id: 'search' as const, label: 'Search', icon: <Search size={20} /> };
+  const mobileRailItems = appInterface === 'roselight'
+    ? [...desktopRailItems.slice(0, 4), searchRailItem]
+    : appInterface === 'metroflow'
+      ? [railItems[0], searchRailItem, railItems[1]]
+      : railItems;
+  const changeSearch = (value: string) => {
+    setGlobalSearchQuery(value);
+    if (value.trim()) setActiveTab('search');
+  };
 
   const drawerTitle =
     drawerTab === 'lyrics'
@@ -183,7 +211,7 @@ function MetroFuseDesktopShell() {
             : '';
 
   return (
-    <div className="desktop-window" data-interface={appInterface}>
+    <div className="desktop-window" data-interface={appInterface} data-interface-palette={interfacePalette}>
       {/* CustomTitleBar (TopBar.kt — 48dp height, surfaceContainer) */}
       <header className="desktop-titlebar">
         <div className="titlebar-left">
@@ -199,7 +227,7 @@ function MetroFuseDesktopShell() {
             <img src="/logo.svg" alt="MetroFuse" />
           </button>
 
-          {(activeTab === 'home' || activeTab === 'library' || activeTab === 'search') && <MusicFrontendSelector />}
+          {(['home', 'new', 'radio', 'library', 'search'] as NavTab[]).includes(activeTab) && <MusicFrontendSelector />}
 
           <button
             className="icon-btn"
@@ -233,12 +261,7 @@ function MetroFuseDesktopShell() {
               aria-label="Search music"
               placeholder={activeFrontend ? `Search ${activeFrontend.title}...` : 'Search local music...'}
               value={globalSearchQuery}
-              onChange={(e) => {
-                setGlobalSearchQuery(e.target.value);
-                if (e.target.value.trim().length > 0 && activeTab !== 'search') {
-                  setActiveTab('search');
-                }
-              }}
+              onChange={(event) => changeSearch(event.target.value)}
             />
             {globalSearchQuery && (
               <button
@@ -405,8 +428,6 @@ function MetroFuseDesktopShell() {
         </div>
       )}
 
-      {appInterface === 'roselight' && <PlayerBar appInterface={appInterface} />}
-
       {/* Body: Collapsible WideNavigationRail + Rounded Content & Supporting Panes */}
       <div className="desktop-body">
         <nav className={`desktop-rail ${railExpanded ? 'expanded' : ''}`} aria-label="Navigation rail">
@@ -427,7 +448,14 @@ function MetroFuseDesktopShell() {
             </button>
           </div>
 
-          {railItems.map((item) => {
+          {appInterface === 'roselight' && railExpanded && (
+            <label className="reference-sidebar-search">
+              <Search size={14} aria-hidden="true" />
+              <input type="search" aria-label="Search music" placeholder="Search" value={globalSearchQuery}
+                onFocus={() => setActiveTab('search')} onChange={(event) => changeSearch(event.currentTarget.value)} />
+            </label>
+          )}
+          {desktopRailItems.map((item) => {
             const isActive = activeTab === item.id;
             return (
               <button
@@ -460,8 +488,10 @@ function MetroFuseDesktopShell() {
           {/* StandardContentSurface (16dp rounded colorScheme.surface) */}
           <main className="desktop-content-surface" data-page={activeTab}>
             <div key={activeTab} className="screen-transition">
-              {appInterface === 'roselight' && activeTab === 'home' && <h1 className="interface-page-title">Home</h1>}
-              {activeTab === 'home' && <HomeView />}
+              {appInterface === 'roselight' && (activeTab === 'home' || activeTab === 'new' || activeTab === 'radio') && (
+                <h1 className="interface-page-title">{desktopRailItems.find(item => item.id === activeTab)?.label}</h1>
+              )}
+              {(activeTab === 'home' || activeTab === 'new' || activeTab === 'radio') && <HomeView page={activeTab} appInterface={appInterface} />}
               {activeTab === 'library' && <LibraryView />}
               {activeTab === 'history' && <HistoryView />}
               {activeTab === 'stats' && <StatsView />}
@@ -514,11 +544,11 @@ function MetroFuseDesktopShell() {
       </div>
 
       {/* StandardBottomPlayer */}
-      {appInterface !== 'roselight' && <PlayerBar appInterface={appInterface} />}
+      <PlayerBar appInterface={appInterface} />
 
       {/* Mobile Navigation Bar */}
       <nav className="mobile-nav" aria-label="Mobile Navigation">
-        {railItems.map((item) => (
+        {mobileRailItems.map((item) => (
           <button
             key={item.id}
             className={`mobile-nav-btn ${activeTab === item.id ? 'active' : ''}`}
@@ -531,8 +561,15 @@ function MetroFuseDesktopShell() {
       </nav>
 
       {/* Overlays matching Desktop FullscreenPlayerView, SettingsOverlay & ProxiedLoginModal */}
-      <NowPlayingOverlay />
-      <SettingsOverlay appInterface={appInterface} onInterfaceChange={chooseInterface} />
+      {appInterface === 'default' || videoMode
+        ? <NowPlayingOverlay />
+        : <ReferenceNowPlaying appInterface={appInterface} />}
+      <SettingsOverlay
+        appInterface={appInterface}
+        onInterfaceChange={chooseInterface}
+        interfacePalette={interfacePalette}
+        onPaletteChange={choosePalette}
+      />
       <ProxiedLoginModal />
       <TurnstileModal />
 

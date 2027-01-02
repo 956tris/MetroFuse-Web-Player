@@ -1,4 +1,5 @@
 export type AppInterface = 'default' | 'roselight' | 'metroflow';
+export type InterfacePalette = 'reference' | 'custom';
 
 const storageKey = 'metrofuse.appInterface';
 
@@ -17,5 +18,21 @@ export function saveAppInterface(value: AppInterface) {
     localStorage.setItem(storageKey, value);
   } catch {
     // The current session still uses the selected interface.
+  }
+}
+
+export function loadInterfacePalette(): InterfacePalette {
+  try {
+    return localStorage.getItem('metrofuse.interfacePalette') === 'custom' ? 'custom' : 'reference';
+  } catch {
+    return 'reference';
+  }
+}
+
+export function saveInterfacePalette(value: InterfacePalette) {
+  try {
+    localStorage.setItem('metrofuse.interfacePalette', value);
+  } catch {
+    // The current session still uses the selected palette.
   }
 }
