@@ -809,6 +809,45 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     showToast('Queue sorted harmonically by Camelot key & BPM');
   }, [trackMixAnalyses, showToast]);
 
+  // Write-through IndexedDB stream cache: after 5s of uninterrupted playback on a non-constrained
+  // network, cache the active remote audio blob (<=32 MiB) so replays & signal drops start in 0 ms.
+  useEffect(() => {
+    if (!currentTrack || startedTrackId !== currentTrack.id || !engineState.isPlaying) return;
+    if (currentTrack.source !== 'plugin' || currentTrack.transport === 'HLS') return;
+    if (isSlowOrConstrainedNetwork()) return;
+    if (currentTrack.format?.fileSizeBytes && currentTrack.format.fileSizeBytes > 32 * 1024 * 1024) return;
+
+    const trackId = currentTrack.id;
+    const abortCtrl = new AbortController();
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const existing = await storageDb.getCachedAudio(trackId).catch(() => undefined);
+          if (existing?.blob && existing.blob.size > 0) return;
+          const info = resolvedStreamUrlsRef.current.get(trackId);
+          if (!info || !/^https?:\/\//i.test(info.url) || /\.m3u8(\?|$)/i.test(info.url)) return;
+          const effectiveUrl = info.useProxy ? `/api/proxy?url=${encodeURIComponent(info.url)}` : info.url;
+          const timeoutSig = AbortSignal.timeout(25_000);
+          const signal = AbortSignal.any ? AbortSignal.any([abortCtrl.signal, timeoutSig]) : abortCtrl.signal;
+          const res = await fetch(effectiveUrl, { mode: 'cors', signal });
+          if (!res.ok || abortCtrl.signal.aborted) return;
+          const cl = Number(res.headers.get('content-length') || 0);
+          if (cl > 32 * 1024 * 1024) return;
+          const blob = await res.blob();
+          if (abortCtrl.signal.aborted || blob.size === 0 || blob.size > 32 * 1024 * 1024) return;
+          await storageDb.saveCachedAudio(trackId, blob, blob.type || res.headers.get('content-type') || 'audio/mpeg');
+        } catch {
+          // Non-fatal background optimization; ignore network/CORS/abort failures.
+        }
+      })();
+    }, 5_000);
+
+    return () => {
+      window.clearTimeout(timer);
+      abortCtrl.abort();
+    };
+  }, [currentTrack?.id, startedTrackId, engineState.isPlaying, currentTrack?.source, currentTrack?.transport, currentTrack?.format?.fileSizeBytes]);
+
   // Background standby-deck preload: resolves the NEXT track directly with the preferred/FLAC source
   // and caches its AudioFormatInfo so Automix/crossfade/gapless transitions transfer source & badge cleanly.
   useEffect(() => {
