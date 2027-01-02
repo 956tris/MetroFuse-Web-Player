@@ -128,6 +128,17 @@ function saveAudioPriority(order: string[]) {
 interface ActivePluginState {
   record: InstalledPluginRecord;
   blobUrls: string[];
+  streamBlobUrls: string[];
+  wasmInstances: Map<string, WebAssembly.Instance>;
+  byteStreams: Map<
+    string,
+    {
+      size: number | null;
+      mimeType?: string;
+      read: (offset: number, length: number) => Promise<Uint8Array | string | null> | Uint8Array | string | null;
+      close?: () => Promise<void> | void;
+    }
+  >;
   dispose?: () => void | Promise<void>;
   audioSources: Map<string, { resolve: (req: unknown) => Promise<AudioResolveResult>; lossless: boolean; codecs: string[] }>;
   metadataSources: Map<string, (req: unknown) => Promise<unknown>>;
@@ -218,6 +229,27 @@ export function matchCatalogCandidates(request: {
   return { candidates: scored.slice(0, max) };
 }
 
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
+  const clean = String(b64).replace(/\s+/g, '');
+  if (!clean) return new Uint8Array(0);
+  const binary = atob(clean);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+const BINARY_EXT_RE = /\.(wasm|bin|png|jpe?g|webp|ico|ogg|wav|flac|mp3|m4a)$/i;
+
 export async function unpackMfpArchive(
   buffer: ArrayBuffer,
   meta?: { sourceUrl?: string; expectedSha256?: string },
@@ -234,6 +266,7 @@ export async function unpackMfpArchive(
   }
 
   const files: Record<string, string> = {};
+  const binaryFiles: Record<string, string> = {};
   for (const rawKey of keys) {
     const clean = normalizePath(rawKey);
     if (!clean || clean.endsWith('/')) continue;
@@ -244,10 +277,15 @@ export async function unpackMfpArchive(
       throw new Error(`JavaScript .mfp package cannot contain native binary: ${clean}`);
     }
     const bytes = entries[rawKey];
-    if (bytes.byteLength > 2 * 1024 * 1024) {
-      throw new Error(`File ${clean} exceeds 2 MiB size limit`);
+    const limit = /\.wasm$/i.test(clean) ? 8 * 1024 * 1024 : 2 * 1024 * 1024;
+    if (bytes.byteLength > limit) {
+      throw new Error(`File ${clean} exceeds ${Math.round(limit / (1024 * 1024))} MiB size limit`);
     }
-    files[clean] = strFromU8(bytes);
+    if (BINARY_EXT_RE.test(clean)) {
+      binaryFiles[clean] = uint8ToBase64(bytes);
+    } else {
+      files[clean] = strFromU8(bytes);
+    }
   }
 
   let manifestPath = 'manifest.json';
@@ -256,11 +294,17 @@ export async function unpackMfpArchive(
     if (!found) throw new Error('Archive is missing manifest.json');
     const prefix = found.slice(0, -'manifest.json'.length);
     const rebased: Record<string, string> = {};
+    const rebasedBin: Record<string, string> = {};
     for (const [k, v] of Object.entries(files)) {
       if (k.startsWith(prefix)) rebased[k.slice(prefix.length)] = v;
     }
+    for (const [k, v] of Object.entries(binaryFiles)) {
+      if (k.startsWith(prefix)) rebasedBin[k.slice(prefix.length)] = v;
+    }
     Object.keys(files).forEach((k) => delete files[k]);
     Object.assign(files, rebased);
+    Object.keys(binaryFiles).forEach((k) => delete binaryFiles[k]);
+    Object.assign(binaryFiles, rebasedBin);
   }
 
   const manifest = JSON.parse(files['manifest.json']) as PluginManifest;
@@ -283,6 +327,7 @@ export async function unpackMfpArchive(
     sourceUrl: meta?.sourceUrl,
     sha256,
     files,
+    ...(Object.keys(binaryFiles).length > 0 ? { binaryFiles } : {}),
   };
 }
 
@@ -502,6 +547,8 @@ export class MetroFusePluginRuntime {
   private audioSpeeds: Record<string, number> = loadSavedAudioSpeeds();
   private httpInflight = new Map<string, Promise<HostHttpEnvelope>>();
   private httpGetCache = new Map<string, { exp: number; value: HostHttpEnvelope }>();
+  private streamSeq = 0;
+  private wasmSeq = 0;
 
   getAudioPriorityOrder(): string[] {
     return this.audioPriority.slice();
@@ -1471,6 +1518,116 @@ export class MetroFusePluginRuntime {
         }
         return envelope.body ? JSON.parse(envelope.body) : {};
       },
+      bytes: async (
+        url: string,
+        options?: { method?: string; headers?: Record<string, string>; body?: string; bodyEncoding?: 'utf-8' | 'base64'; maxBytes?: number; timeoutMs?: number; allowError?: boolean },
+      ): Promise<Uint8Array> => {
+        const res = await fetch(getProxyEndpoint(), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            url,
+            method: (options?.method || 'GET').toUpperCase(),
+            headers: options?.headers || {},
+            body: options?.body,
+            bodyEncoding: options?.bodyEncoding,
+            responseType: 'base64',
+            followRedirects: true,
+            maxBytes: options?.maxBytes ?? 8 * 1024 * 1024,
+            timeoutMs: options?.timeoutMs ?? 15000,
+          }),
+        });
+        if (!res.ok) throw new Error(`Proxy HTTP ${res.status}`);
+        const envelope = (await res.json()) as HostHttpEnvelope;
+        if ((envelope.status < 200 || envelope.status >= 300) && !options?.allowError) {
+          const err = new Error(`HTTP ${envelope.status}`) as Error & { status?: number };
+          err.status = envelope.status;
+          throw err;
+        }
+        return base64ToUint8(envelope.body);
+      },
+      readAssetBytes: async (path: string): Promise<Uint8Array> => {
+        const clean = normalizePath(path);
+        const bin = record.binaryFiles?.[clean];
+        if (bin != null) return base64ToUint8(bin);
+        const text = record.files[clean];
+        if (text != null) return new TextEncoder().encode(text);
+        throw new Error(`Asset not found: ${clean}`);
+      },
+      wasm: Object.freeze({
+        load: async (path: string) => {
+          const clean = normalizePath(path);
+          const bin = record.binaryFiles?.[clean];
+          if (bin == null) throw new Error(`WASM module not found: ${clean}`);
+          if (state.wasmInstances.size >= 8) throw new Error('WASM instance limit (8) exceeded');
+          const bytes = base64ToUint8(bin);
+          const bufferCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+          const compiled = await WebAssembly.compile(bufferCopy);
+          const instance = await WebAssembly.instantiate(compiled, {});
+          const handle = `wasm-${++this.wasmSeq}`;
+          state.wasmInstances.set(handle, instance);
+          const getMem = () => {
+            const mem = instance.exports.memory;
+            if (!(mem instanceof WebAssembly.Memory)) throw new Error('WASM module has no exported memory');
+            return mem;
+          };
+          return Object.freeze({
+            exports: () =>
+              Object.entries(instance.exports)
+                .filter(([, value]) => typeof value === 'function')
+                .map(([name]) => name),
+            call: (fnName: string, ...args: number[]) => {
+              const fn = instance.exports[fnName];
+              if (typeof fn !== 'function') throw new Error(`Missing WASM export: ${fnName}`);
+              const out = (fn as (...a: number[]) => unknown)(...args);
+              return out === undefined ? null : out;
+            },
+            memorySize: () => {
+              const mem = instance.exports.memory;
+              return mem instanceof WebAssembly.Memory ? mem.buffer.byteLength : 0;
+            },
+            readMemory: (offset: number, length: number) => {
+              const mem = getMem();
+              return uint8ToBase64(new Uint8Array(mem.buffer, offset, length));
+            },
+            readBytes: (offset: number, length: number) => {
+              const mem = getMem();
+              return new Uint8Array(mem.buffer.slice(offset, offset + length));
+            },
+            writeMemory: (offset: number, data: Uint8Array | string) => {
+              const mem = getMem();
+              const raw = typeof data === 'string' ? base64ToUint8(data) : data;
+              new Uint8Array(mem.buffer).set(raw, offset);
+            },
+            dispose: () => {
+              state.wasmInstances.delete(handle);
+            },
+          });
+        },
+      }),
+      openByteStream: (spec: {
+        size?: number | null;
+        mimeType?: string;
+        read: (offset: number, length: number) => Promise<Uint8Array | string | null> | Uint8Array | string | null;
+        close?: () => Promise<void> | void;
+      }) => {
+        if (!spec || typeof spec.read !== 'function') {
+          throw new Error('openByteStream requires a read(offset, length) function');
+        }
+        const locator = `metrofuse-stream://${pluginId}/${++this.streamSeq}`;
+        state.byteStreams.set(locator, {
+          size: typeof spec.size === 'number' && Number.isFinite(spec.size) && spec.size >= 0 ? spec.size : null,
+          mimeType: spec.mimeType,
+          read: spec.read,
+          close: spec.close,
+        });
+        return locator;
+      },
+      closeByteStream: (locator: string) => {
+        const entry = state.byteStreams.get(locator);
+        state.byteStreams.delete(locator);
+        if (entry?.close) Promise.resolve(entry.close()).catch(() => {});
+      },
       storage: {
         get: async (key: string) => {
           const data = await storageDb.getPluginStorage(pluginId);
@@ -1539,6 +1696,9 @@ export class MetroFusePluginRuntime {
     const state: ActivePluginState = {
       record,
       blobUrls: [],
+      streamBlobUrls: [],
+      wasmInstances: new Map(),
+      byteStreams: new Map(),
       audioSources: new Map(),
       metadataSources: new Map(),
       lyricsProviders: new Map(),
@@ -1623,7 +1783,17 @@ export class MetroFusePluginRuntime {
         }
       }
     } catch (err) {
-      for (const u of state.blobUrls) URL.revokeObjectURL(u);
+      for (const entry of state.byteStreams.values()) {
+      try {
+        await entry.close?.();
+      } catch {
+        // Ignore stream cleanup errors
+      }
+    }
+    state.byteStreams.clear();
+    state.wasmInstances.clear();
+    for (const u of state.streamBlobUrls) URL.revokeObjectURL(u);
+    for (const u of state.blobUrls) URL.revokeObjectURL(u);
       const msg = err instanceof Error ? err.message : String(err);
       this.errors.set(pluginId, msg);
       this.log(pluginId, 'error', `Activation failed: ${msg}`);
@@ -1641,6 +1811,16 @@ export class MetroFusePluginRuntime {
     } catch {
       // Ignore cleanup errors
     }
+    for (const entry of state.byteStreams.values()) {
+      try {
+        await entry.close?.();
+      } catch {
+        // Ignore stream cleanup errors
+      }
+    }
+    state.byteStreams.clear();
+    state.wasmInstances.clear();
+    for (const u of state.streamBlobUrls) URL.revokeObjectURL(u);
     for (const u of state.blobUrls) URL.revokeObjectURL(u);
     this.log(pluginId, 'info', `Deactivated ${state.record.manifest.name}`);
   }
@@ -1858,10 +2038,49 @@ export class MetroFusePluginRuntime {
           const t0 = performance.now();
           const result = await resolve(query);
           if (result?.stream?.locator) {
+            let resolvedStream = result.stream;
+            if (resolvedStream.transport === 'BYTE_STREAM' && resolvedStream.locator.startsWith('metrofuse-stream://')) {
+              const streamEntry = state.byteStreams.get(resolvedStream.locator);
+              if (!streamEntry) {
+                lastError = { code: 'STREAM_UNAVAILABLE', message: 'Plugin byte stream is closed.' };
+                break;
+              }
+              const chunks: BlobPart[] = [];
+              let offset = 0;
+              const chunkSize = 64 * 1024;
+              const maxBytes = 64 * 1024 * 1024;
+              while (offset < maxBytes) {
+                const want = streamEntry.size != null ? Math.min(chunkSize, streamEntry.size - offset) : chunkSize;
+                if (want <= 0) break;
+                const raw = await streamEntry.read(offset, want);
+                if (!raw) break;
+                const bytes = typeof raw === 'string' ? base64ToUint8(raw) : raw;
+                if (bytes.byteLength === 0) break;
+                chunks.push(bytes.slice().buffer as ArrayBuffer);
+                offset += bytes.byteLength;
+                if (streamEntry.size != null && offset >= streamEntry.size) break;
+              }
+              state.byteStreams.delete(resolvedStream.locator);
+              await Promise.resolve(streamEntry.close?.()).catch(() => {});
+              const blob = new Blob(chunks, { type: resolvedStream.mimeType || streamEntry.mimeType || 'application/octet-stream' });
+              const blobUrl = URL.createObjectURL(blob);
+              state.streamBlobUrls.push(blobUrl);
+              resolvedStream = {
+                ...resolvedStream,
+                transport: 'DIRECT',
+                locator: blobUrl,
+                contentLength: blob.size,
+                attributes: {
+                  ...(resolvedStream.attributes ?? {}),
+                  originalTransport: 'BYTE_STREAM',
+                  directNoProxy: '1',
+                },
+              };
+            }
             this.recordAudioResolveSpeed(state.record.id, performance.now() - t0);
             this.notify();
             this.emitEvent('source_resolved', { pluginId: state.record.id, providerId, trackId: track.id });
-            return { ...result, pluginId: state.record.id };
+            return { ...result, stream: resolvedStream, pluginId: state.record.id };
           }
           if (result?.error) {
             lastError = result.error;

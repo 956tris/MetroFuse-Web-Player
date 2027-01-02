@@ -29,7 +29,7 @@ export interface Track {
   pluginId?: string;
   providerTrackId?: string;
   streamUrl?: string;
-  transport?: 'DIRECT' | 'RANGE_HTTP' | 'HLS';
+  transport?: 'DIRECT' | 'RANGE_HTTP' | 'HLS' | 'BYTE_STREAM';
   extras?: Record<string, string>;
   fileName?: string;
   mimeType?: string;
@@ -125,6 +125,7 @@ export interface InstalledPluginRecord {
   sourceUrl?: string;
   sha256?: string;
   files: Record<string, string>; // relative path -> UTF-8 source text
+  binaryFiles?: Record<string, string>; // relative path -> base64 binary payload (e.g. .wasm)
 }
 
 export interface PluginLogEntry {
@@ -149,7 +150,7 @@ export interface PluginUiContribution {
 }
 
 export interface StreamDescriptor {
-  transport: 'DIRECT' | 'RANGE_HTTP' | 'HLS' | string;
+  transport: 'DIRECT' | 'RANGE_HTTP' | 'HLS' | 'BYTE_STREAM' | string;
   locator: string;
   mimeType?: string;
   codec?: string;
