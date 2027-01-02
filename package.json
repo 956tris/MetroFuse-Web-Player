@@ -14,7 +14,8 @@
     "cf-types": "wrangler types",
     "deploy:worker": "npm run build && wrangler deploy",
     "deploy:pages": "npm run build && wrangler pages deploy ../dist --cwd pages --project-name metrofuse-player --branch main",
-    "deploy": "npm run build && wrangler deploy && wrangler pages deploy ../dist --cwd pages --project-name metrofuse-player --branch main"
+    "deploy": "npm run build && wrangler deploy",
+    "deploy:all": "npm run build && wrangler deploy && wrangler pages deploy ../dist --cwd pages --project-name metrofuse-player --branch main"
   },
   "dependencies": {
     "@ffmpeg/ffmpeg": "0.12.15",

@@ -1680,11 +1680,39 @@ async function resolveYtmSearchHtmlFallback(
   return null;
 }
 
+function checkProxyOrigin(
+  request: Request,
+  workerOrigin: string,
+  allowedOriginsRaw?: string,
+): { allowed: boolean; allowOrigin: string } {
+  const configured = (allowedOriginsRaw || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (configured.length === 0) return { allowed: true, allowOrigin: '*' };
+
+  const originHeader = request.headers.get('Origin')?.trim().replace(/\/+$/, '') || '';
+  const refererHeader = request.headers.get('Referer')?.trim() || '';
+  let reqOrigin = originHeader;
+  if (!reqOrigin && refererHeader) {
+    try {
+      reqOrigin = new URL(refererHeader).origin;
+    } catch {
+      reqOrigin = '';
+    }
+  }
+  if (!reqOrigin) return { allowed: false, allowOrigin: '' };
+  if (reqOrigin === workerOrigin || configured.includes(reqOrigin)) {
+    return { allowed: true, allowOrigin: reqOrigin };
+  }
+  return { allowed: false, allowOrigin: '' };
+}
+
 // ============================================================================
 // Worker Fetch Entrypoint
 // ============================================================================
 export default {
-  async fetch(request: Request, env: Env & DiscordEnv): Promise<Response> {
+  async fetch(request: Request, env: Env & DiscordEnv & { PROXY_ALLOWED_ORIGINS?: string }): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/discord/')) return handleDiscordRequest(request, env);
 
@@ -1748,12 +1776,17 @@ export default {
 
     // 3. Plugin host.http & RANGE_HTTP Stream Proxy (/api/proxy)
     if (url.pathname === '/api/proxy') {
+      const originCheck = checkProxyOrigin(request, url.origin, env.PROXY_ALLOWED_ORIGINS);
+      if (!originCheck.allowed) {
+        return new Response('Forbidden origin', { status: 403 });
+      }
       if (request.method === 'OPTIONS') {
         return new Response(null, {
           headers: {
-            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Origin': originCheck.allowOrigin,
             'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
             'Access-Control-Allow-Headers': 'Content-Type, Range',
+            ...(originCheck.allowOrigin !== '*' ? { Vary: 'Origin' } : {}),
           },
         });
       }
