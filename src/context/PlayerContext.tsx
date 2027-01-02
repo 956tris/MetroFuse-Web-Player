@@ -1401,16 +1401,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      // Deferred sequential lossless upgrade: only upgrade if a lossless source sits ABOVE the
-      // fast source that actually started playback (e.g. #1 missed, #3 started, #2 is FLAC).
+      // Deferred sequential lossless upgrade: start on the fastest non-lossless source, then silently
+      // upgrade to an active lossless source whenever playback did not already start lossless
+      // (unless on LOW quality or constrained network).
+      const startedLossless = Boolean(playedPluginId && fastPlan?.losslessPluginIds.includes(playedPluginId));
       const upgradePluginIds =
-        effectiveQuality === 'LOW' || skipUpgradeForNetwork || !fastPlan || !playedPluginId
+        effectiveQuality === 'LOW' || skipUpgradeForNetwork || !fastPlan || !playedPluginId || startedLossless
           ? []
-          : fastPlan.losslessPluginIds.filter(
-              (id) =>
-                !failedPlugins.includes(id) &&
-                fastPlan.orderedPluginIds.indexOf(id) < fastPlan.orderedPluginIds.indexOf(playedPluginId),
-            );
+          : fastPlan.losslessPluginIds.filter((id) => !failedPlugins.includes(id));
       if (played && upgradePluginIds.length > 0) {
         upgradeTimerRef.current = window.setTimeout(() => {
           upgradeTimerRef.current = null;
